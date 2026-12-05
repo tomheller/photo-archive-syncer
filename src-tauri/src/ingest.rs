@@ -39,7 +39,10 @@ pub struct Progress {
 }
 
 struct Entry {
+    /// A readable local file.
     path: PathBuf,
+    /// Where it lives on its source (a phone path for synced files); this is what the occurrence records.
+    source_path: String,
     kind: Kind,
     size: u64,
     mtime: i64,
@@ -73,15 +76,11 @@ pub fn import_folder(
     let seen = known_occurrences(conn, source_id)?;
     let todo: Vec<Entry> = all
         .into_iter()
-        .filter(|e| !seen.contains(&(e.path.to_string_lossy().into_owned(), e.size as i64, e.mtime)))
+        .filter(|e| !seen.contains(&(e.source_path.clone(), e.size as i64, e.mtime)))
         .collect();
     summary.skipped_unchanged = summary.discovered - todo.len();
 
-    let known_hashes: HashSet<[u8; 32]> = {
-        let mut stmt = conn.prepare("SELECT content_hash FROM assets")?;
-        let rows = stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
-        rows.filter_map(|r| r.ok()).filter_map(|v| <[u8; 32]>::try_from(v.as_slice()).ok()).collect()
-    };
+    let known_hashes = known_hashes(conn)?;
 
     let total = todo.len();
     on_progress(Progress { done: 0, total });
@@ -104,6 +103,86 @@ pub fn import_folder(
     Ok(summary)
 }
 
+/// A file seen on a device, not yet copied.
+#[derive(Debug, Clone)]
+pub struct RemoteFile {
+    pub path: String,
+    pub size: u64,
+    pub mtime: i64,
+}
+
+/// Import files from a device. Like `import_folder`, but each batch is first pulled into staging (a few dozen files at a
+/// time, so a phone never needs its whole library's worth of free disk) and removed again once committed. Interrupting
+/// at any point loses nothing: committed files are skipped on the next run by (path, size, mtime).
+pub fn import_remote(
+    conn: &mut Connection,
+    library: &Path,
+    source_id: i64,
+    files: Vec<RemoteFile>,
+    pull: &(dyn Fn(&str, &Path) -> Result<()> + Sync),
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(Progress),
+) -> Result<Summary> {
+    let mut summary = Summary { discovered: files.len(), ..Default::default() };
+    let library = library.canonicalize().unwrap_or_else(|_| library.to_path_buf());
+    fs::create_dir_all(library.join("originals"))?;
+    let staging = library.join(".staging");
+    let _ = fs::remove_dir_all(&staging);
+    fs::create_dir_all(&staging)?;
+
+    let seen = known_occurrences(conn, source_id)?;
+    let todo: Vec<RemoteFile> = files.into_iter().filter(|f| !seen.contains(&(f.path.clone(), f.size as i64, f.mtime))).collect();
+    summary.skipped_unchanged = summary.discovered - todo.len();
+    let known_hashes = known_hashes(conn)?;
+
+    let total = todo.len();
+    on_progress(Progress { done: 0, total });
+    let mut done = 0;
+    let mut todo = todo.into_iter().peekable();
+    while todo.peek().is_some() {
+        if cancel.load(Ordering::Relaxed) {
+            summary.cancelled = true;
+            break;
+        }
+        let chunk: Vec<RemoteFile> = todo.by_ref().take(BATCH / 2).collect();
+        let n = chunk.len();
+        let pulls = staging.join("pull");
+        let mut entries = vec![];
+        let mut prepared: Vec<Prepared> = vec![];
+        for (i, f) in chunk.into_iter().enumerate() {
+            let name = f.path.rsplit('/').next().unwrap_or("file");
+            let dir = pulls.join(i.to_string());
+            let dest = dir.join(name);
+            let ok = fs::create_dir_all(&dir).map_err(anyhow::Error::from).and_then(|_| pull(&f.path, &dest)).and_then(|_| {
+                let got = fs::metadata(&dest)?.len();
+                if got != f.size { anyhow::bail!("size changed while copying ({got} of {} bytes)", f.size) } else { Ok(()) }
+            });
+            match (ok, meta::kind_of(&dest)) {
+                (Ok(()), Some(kind)) => entries.push(Entry { path: dest, source_path: f.path, kind, size: f.size, mtime: f.mtime }),
+                (Err(e), _) => prepared.push(Prepared::Failed { error: format!("{}: {e:#}", f.path) }),
+                (Ok(()), None) => {}
+            }
+        }
+        prepared.extend(entries.into_par_iter().map(|e| prepare(e, &library, &known_hashes)).collect::<Vec<_>>());
+        let committed = commit_batch(conn, &library, source_id, prepared, &mut summary);
+        let _ = fs::remove_dir_all(&pulls);
+        committed?;
+        done += n;
+        on_progress(Progress { done, total });
+    }
+    let _ = fs::remove_dir_all(&staging);
+    if !summary.cancelled {
+        conn.execute("UPDATE sources SET last_sync_at = ?1 WHERE id = ?2", params![now(), source_id])?;
+    }
+    Ok(summary)
+}
+
+fn known_hashes(conn: &Connection) -> Result<HashSet<[u8; 32]>> {
+    let mut stmt = conn.prepare("SELECT content_hash FROM assets")?;
+    let rows = stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
+    Ok(rows.filter_map(|r| r.ok()).filter_map(|v| <[u8; 32]>::try_from(v.as_slice()).ok()).collect())
+}
+
 fn discover(folder: &Path, library: &Path) -> Vec<Entry> {
     WalkDir::new(folder)
         .follow_links(false)
@@ -119,7 +198,7 @@ fn discover(folder: &Path, library: &Path) -> Vec<Entry> {
             let kind = meta::kind_of(e.path())?;
             let md = e.metadata().ok()?;
             let mtime = md.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
-            Some(Entry { path: e.into_path(), kind, size: md.len(), mtime })
+            Some(Entry { source_path: e.path().to_string_lossy().into_owned(), path: e.into_path(), kind, size: md.len(), mtime })
         })
         .collect()
 }
@@ -217,7 +296,7 @@ fn insert_occurrence(tx: &rusqlite::Transaction, asset_id: i64, source_id: i64, 
     tx.execute(
         "INSERT OR IGNORE INTO occurrences (asset_id, source_id, source_path, source_size, source_mtime, seen_at)
          VALUES (?1,?2,?3,?4,?5,?6)",
-        params![asset_id, source_id, e.path.to_string_lossy(), e.size as i64, e.mtime, now()],
+        params![asset_id, source_id, e.source_path, e.size as i64, e.mtime, now()],
     )?;
     Ok(())
 }

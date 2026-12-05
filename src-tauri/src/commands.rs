@@ -1,6 +1,6 @@
 //! Tauri commands, app state, job bookkeeping and the `thumb://` protocol.
 
-use crate::{db, dedupe, geo, ingest, query, thumbs};
+use crate::{db, dedupe, devices, geo, ingest, query, thumbs};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -204,20 +204,103 @@ fn start_job(app: AppHandle, state: &AppState, kind: &'static str, payload: serd
     Ok(id)
 }
 
+/// New photos may extend or create trips; cheap enough to do right after an import. A failure must not fail the import.
+fn with_trips(conn: &mut Connection, mut v: serde_json::Value, cancelled: bool) -> serde_json::Value {
+    if !cancelled {
+        if let Ok(t) = geo::detect(conn) {
+            v["trips"] = serde_json::to_value(&t).unwrap_or_default();
+        }
+    }
+    v
+}
+
+// ---------- phones ----------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevicesView {
+    /// Path of the adb tool, or None when it is not installed.
+    pub adb: Option<String>,
+    pub devices: Vec<devices::DeviceInfo>,
+}
+
+fn current_devices(conn: &Connection) -> Result<DevicesView, String> {
+    let adb = devices::find_adb();
+    let found = adb.as_deref().and_then(|b| devices::adb_devices(b).ok()).unwrap_or_default();
+    Ok(DevicesView { adb: adb.map(|p| p.to_string_lossy().into_owned()), devices: devices::list(conn, &found).map_err(err)? })
+}
+
+#[tauri::command]
+pub fn devices_list(state: State<AppState>) -> CmdResult<DevicesView> {
+    current_devices(&state.reader.lock().unwrap())
+}
+
+/// Plugging a phone in or out only refreshes its card: nothing is copied until the user presses Sync.
+pub fn watch_devices(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut last: Option<Vec<devices::Found>> = None;
+        loop {
+            if let Some(bin) = devices::find_adb() {
+                if let Ok(now) = devices::adb_devices(&bin) {
+                    if last.as_ref() != Some(&now) {
+                        last = Some(now);
+                        let _ = app.emit("devices-changed", ());
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    });
+}
+
+fn adb_for(serial: &str) -> CmdResult<devices::Adb> {
+    let bin = devices::find_adb().ok_or("The adb tool is not installed. Install android-tools (adb) and try again.")?;
+    let found = devices::adb_devices(&bin).map_err(err)?;
+    match found.iter().find(|f| f.serial == serial) {
+        Some(f) if f.state == "device" => Ok(devices::Adb { bin, serial: serial.to_string() }),
+        Some(f) if f.state == "unauthorized" => Err("Unlock the phone and tap “Allow” on the USB debugging prompt.".into()),
+        Some(_) => Err("The phone is not responding. Unplug it, plug it back in and try again.".into()),
+        None => Err("The phone is not connected.".into()),
+    }
+}
+
+#[tauri::command]
+pub fn device_register(serial: String, name: String, state: State<AppState>) -> CmdResult<i64> {
+    let adb = adb_for(&serial)?;
+    let model = devices::adb_devices(&adb.bin).ok().and_then(|f| f.into_iter().find(|d| d.serial == serial)).and_then(|d| d.model);
+    let profile = devices::default_profile(&adb.manufacturer(), &adb.sd_volumes());
+    devices::register(&state.reader.lock().unwrap(), &serial, &name, model.as_deref(), &profile).map_err(err)
+}
+
+#[tauri::command]
+pub fn device_rename(id: i64, name: String, state: State<AppState>) -> CmdResult<()> {
+    devices::rename(&state.reader.lock().unwrap(), id, &name).map_err(err)
+}
+
+#[tauri::command]
+pub fn device_set_roots(id: i64, roots: Vec<devices::Root>, state: State<AppState>) -> CmdResult<()> {
+    devices::set_roots(&state.reader.lock().unwrap(), id, roots).map_err(err)
+}
+
+#[tauri::command]
+pub fn device_sync(id: i64, app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
+    let serial = devices::serial_of(&state.reader.lock().unwrap(), id).map_err(err)?;
+    let adb = adb_for(&serial)?;
+    let work: Work = Box::new(move |conn, library, cancel, progress| {
+        let s = devices::sync(conn, library, id, &adb, cancel, &mut |p| progress(p.done, p.total))?;
+        let cancelled = s.import.cancelled;
+        Ok((with_trips(conn, serde_json::to_value(&s)?, cancelled), cancelled))
+    });
+    start_job(app, &state, "device_sync", serde_json::json!({ "sourceId": id }), true, work)
+}
+
 #[tauri::command]
 pub fn import_folder(path: String, app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
     let folder = PathBuf::from(&path);
     let work: Work = Box::new(move |conn, library, cancel, progress| {
         let s = ingest::import_folder(conn, library, &folder, cancel, &mut |p| progress(p.done, p.total))?;
         let cancelled = s.cancelled;
-        let mut v = serde_json::to_value(&s)?;
-        // New photos may extend or create trips; cheap enough to do right here. A failure must not fail the import.
-        if !cancelled {
-            if let Ok(t) = geo::detect(conn) {
-                v["trips"] = serde_json::to_value(&t)?;
-            }
-        }
-        Ok((v, cancelled))
+        Ok((with_trips(conn, serde_json::to_value(&s)?, cancelled), cancelled))
     });
     start_job(app, &state, "import_folder", serde_json::json!({ "path": path }), true, work)
 }

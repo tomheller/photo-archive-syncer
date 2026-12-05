@@ -2,6 +2,7 @@ mod commands;
 mod dates;
 mod db;
 mod dedupe;
+mod devices;
 mod geo;
 mod ingest;
 mod meta;
@@ -22,6 +23,7 @@ pub fn run() {
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             app.manage(commands::AppState::new(dir)?);
+            commands::watch_devices(app.handle().clone());
             Ok(())
         })
         .register_uri_scheme_protocol("media", |ctx, req| {
@@ -64,6 +66,11 @@ pub fn run() {
             commands::trip_delete,
             commands::trips_get_settings,
             commands::trips_set_settings,
+            commands::devices_list,
+            commands::device_register,
+            commands::device_rename,
+            commands::device_set_roots,
+            commands::device_sync,
             commands::import_folder,
             commands::cancel_job,
         ])
