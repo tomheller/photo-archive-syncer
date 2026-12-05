@@ -37,7 +37,7 @@ export type Summary = {
 };
 export type ScanSummary = { hashed: number; groups: number; exact: number; very: number; similar: number; reclaimableBytes: number; cancelled: boolean };
 export type JobEvent = {
-  id: number; kind: 'import_folder' | 'dup_scan' | 'device_sync' | string; state: 'running' | 'done' | 'failed' | 'cancelled';
+  id: number; kind: 'import_folder' | 'dup_scan' | 'device_sync' | 'takeout_import' | string; state: 'running' | 'done' | 'failed' | 'cancelled';
   done: number; total: number; summary: (Summary & ScanSummary) | null; error: string | null;
 };
 
@@ -60,6 +60,10 @@ export type DeviceInfo = {
 };
 export type DevicesView = { adb: string | null; devices: DeviceInfo[] };
 export type SyncSummary = Summary & { roots: { label: string; path: string; files: number; missing: boolean }[] };
+
+export type InboxItem = { name: string; kind: 'zip' | 'folder'; size: number; mtime: number; ready: boolean; imported: boolean };
+export type TakeoutStatus = { inbox: string; exists: boolean; autoImport: boolean; items: InboxItem[]; lastImportAt: number | null; itemsImported: number };
+export type TakeoutSummary = Summary & { archives: number; withSidecar: number; withoutSidecar: number; skippedTrash: number; favorites: number };
 
 export type Tier = 'exact' | 'very' | 'similar';
 export type DupMember = {
@@ -114,6 +118,11 @@ export const deviceRename = (id: number, name: string) => invoke<void>('device_r
 export const deviceSetRoots = (id: number, roots: DeviceRoot[]) => invoke<void>('device_set_roots', { id, roots });
 export const deviceSync = (id: number) => invoke<number>('device_sync', { id });
 export const onDevicesChanged = (cb: () => void): Promise<UnlistenFn> => listen('devices-changed', () => cb());
+export const takeoutStatus = () => invoke<TakeoutStatus>('takeout_status');
+export const takeoutSetInbox = (path: string) => invoke<void>('takeout_set_inbox', { path });
+export const takeoutSetAuto = (on: boolean) => invoke<void>('takeout_set_auto', { on });
+export const takeoutImport = () => invoke<number>('takeout_import');
+export const onTakeoutChanged = (cb: () => void): Promise<UnlistenFn> => listen('takeout-changed', () => cb());
 export const libraryInfo = () => invoke<{ path: string; items: number }>('library_info');
 export const importFolder = (path: string) => invoke<number>('import_folder', { path });
 export const cancelJob = (id: number) => invoke<boolean>('cancel_job', { id });

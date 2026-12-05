@@ -10,12 +10,12 @@
       <div class="fx jb ai"><span class="err-t">Import failed</span><button class="btn ghost sm" onclick={() => jobs.dismiss()}>Dismiss</button></div>
       <div class="dim t12">{jobs.error}</div>
     {:else if j?.state === 'running'}
-      <div class="fx jb ai"><span class="fx ai g8"><span class="spin"></span>{j.kind === 'dup_scan' ? 'Looking for duplicates' : j.kind === 'device_sync' ? 'Copying from phone' : 'Importing'} {n(j.done)} of {n(j.total)}</span><button class="btn ghost sm" onclick={() => jobs.cancel()}>Cancel</button></div>
+      <div class="fx jb ai"><span class="fx ai g8"><span class="spin"></span>{j.kind === 'dup_scan' ? 'Looking for duplicates' : j.kind === 'device_sync' ? 'Copying from phone' : j.kind === 'takeout_import' ? 'Importing Google Photos' : 'Importing'} {n(j.done)} of {n(j.total)}</span><button class="btn ghost sm" onclick={() => jobs.cancel()}>Cancel</button></div>
       <div class="prog"><i style="width:{j.total ? (j.done / j.total) * 100 : 0}%"></i></div>
     {:else if j}
       {@const s = j.summary}
       <div class="fx jb ai">
-        <span class={j.state === 'failed' ? 'err-t' : 'b'}>{j.kind === 'dup_scan' ? (j.state === 'done' ? 'Duplicate check finished' : j.state === 'cancelled' ? 'Duplicate check stopped' : 'Duplicate check failed') : j.kind === 'device_sync' ? (j.state === 'done' ? 'Phone sync finished' : j.state === 'cancelled' ? 'Phone sync stopped' : 'Phone sync failed') : j.state === 'done' ? 'Import finished' : j.state === 'cancelled' ? 'Import stopped' : 'Import failed'}</span>
+        <span class={j.state === 'failed' ? 'err-t' : 'b'}>{j.kind === 'dup_scan' ? (j.state === 'done' ? 'Duplicate check finished' : j.state === 'cancelled' ? 'Duplicate check stopped' : 'Duplicate check failed') : j.kind === 'takeout_import' ? (j.state === 'done' ? 'Google Photos import finished' : j.state === 'cancelled' ? 'Google Photos import stopped' : 'Google Photos import failed') : j.kind === 'device_sync' ? (j.state === 'done' ? 'Phone sync finished' : j.state === 'cancelled' ? 'Phone sync stopped' : 'Phone sync failed') : j.state === 'done' ? 'Import finished' : j.state === 'cancelled' ? 'Import stopped' : 'Import failed'}</span>
         <button class="btn ghost sm" onclick={() => jobs.dismiss()}>Dismiss</button>
       </div>
       {#if s && j.kind === 'dup_scan'}

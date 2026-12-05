@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from '#lib/components/Icon.svelte';
+  import GooglePhotosCard from '#lib/components/GooglePhotosCard.svelte';
   import { devices } from '#lib/devices.svelte';
   import { dups } from '#lib/dups.svelte';
   import type { DeviceInfo, DeviceRoot } from '#lib/api';
@@ -147,6 +148,8 @@
         </article>
       {/each}
     </div>
+
+    <GooglePhotosCard />
   </div>
 </div>
 
