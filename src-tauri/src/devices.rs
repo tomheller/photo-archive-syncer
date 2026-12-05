@@ -96,7 +96,7 @@ pub fn parse_stat_lines(out: &str, root: &str) -> Vec<RemoteFile> {
             if rel.split('/').any(|c| c.starts_with('.')) {
                 return None;
             }
-            Some(RemoteFile { path: path.to_string(), size, mtime })
+            Some(RemoteFile { path: path.to_string(), size, mtime, sidecar: None })
         })
         .collect()
 }

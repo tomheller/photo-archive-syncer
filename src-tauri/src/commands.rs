@@ -1,6 +1,6 @@
 //! Tauri commands, app state, job bookkeeping and the `thumb://` protocol.
 
-use crate::{db, dedupe, devices, geo, ingest, query, thumbs};
+use crate::{db, dedupe, devices, geo, ingest, query, takeout, thumbs};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -292,6 +292,127 @@ pub fn device_sync(id: i64, app: AppHandle, state: State<AppState>) -> CmdResult
         Ok((with_trips(conn, serde_json::to_value(&s)?, cancelled), cancelled))
     });
     start_job(app, &state, "device_sync", serde_json::json!({ "sourceId": id }), true, work)
+}
+
+// ---------- Google Takeout ----------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TakeoutStatus {
+    pub inbox: String,
+    pub exists: bool,
+    pub auto_import: bool,
+    pub items: Vec<takeout::InboxItem>,
+    pub last_import_at: Option<i64>,
+    /// Number of imported items that came from Takeout.
+    pub items_imported: i64,
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+fn default_inbox() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("Takeout inbox")
+}
+
+fn inbox_of(conn: &Connection) -> PathBuf {
+    db::get_setting(conn, "takeout_inbox").ok().flatten().map(PathBuf::from).unwrap_or_else(default_inbox)
+}
+
+fn done_list(conn: &Connection) -> Vec<takeout::Done> {
+    db::get_setting(conn, "takeout_done").ok().flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+fn takeout_status_of(conn: &Connection) -> TakeoutStatus {
+    let inbox = inbox_of(conn);
+    let (last, count): (Option<i64>, i64) = conn
+        .query_row(
+            "SELECT last_sync_at, (SELECT count(DISTINCT asset_id) FROM occurrences o WHERE o.source_id = s.id) FROM sources s WHERE kind = 'takeout' LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap_or((None, 0));
+    TakeoutStatus {
+        exists: inbox.is_dir(),
+        auto_import: db::get_setting(conn, "takeout_auto").ok().flatten().as_deref() == Some("1"),
+        items: takeout::scan_inbox(&inbox, &done_list(conn), unix_now()),
+        inbox: inbox.to_string_lossy().into_owned(),
+        last_import_at: last,
+        items_imported: count,
+    }
+}
+
+#[tauri::command]
+pub fn takeout_status(state: State<AppState>) -> CmdResult<TakeoutStatus> {
+    Ok(takeout_status_of(&state.reader.lock().unwrap()))
+}
+
+#[tauri::command]
+pub fn takeout_set_inbox(path: String, state: State<AppState>) -> CmdResult<()> {
+    let p = PathBuf::from(&path);
+    if !p.is_absolute() {
+        return Err("Choose a full folder path.".into());
+    }
+    std::fs::create_dir_all(&p).map_err(|e| format!("Cannot use that folder: {e}"))?;
+    db::set_setting(&state.reader.lock().unwrap(), "takeout_inbox", &path).map_err(err)
+}
+
+#[tauri::command]
+pub fn takeout_set_auto(on: bool, state: State<AppState>) -> CmdResult<()> {
+    db::set_setting(&state.reader.lock().unwrap(), "takeout_auto", if on { "1" } else { "0" }).map_err(err)
+}
+
+/// Poll the inbox. A new finished export raises `takeout-changed`; with auto-import on it also starts the import.
+pub fn watch_inbox(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut last: Vec<String> = vec![];
+        loop {
+            std::thread::sleep(Duration::from_secs(20));
+            let state = app.state::<AppState>();
+            let (status, inbox) = {
+                let c = state.reader.lock().unwrap();
+                (takeout_status_of(&c), inbox_of(&c))
+            };
+            let _ = inbox;
+            let pending: Vec<String> = status.items.iter().filter(|i| i.ready && !i.imported).map(|i| i.name.clone()).collect();
+            if pending != last {
+                last = pending.clone();
+                let _ = app.emit("takeout-changed", ());
+            }
+            if status.auto_import && !pending.is_empty() && state.running.lock().unwrap().is_none() {
+                let _ = start_takeout_import(app.clone(), &state);
+            }
+        }
+    });
+}
+
+fn start_takeout_import(app: AppHandle, state: &AppState) -> CmdResult<i64> {
+    let inbox = inbox_of(&state.reader.lock().unwrap());
+    let work: Work = Box::new(move |conn, library, cancel, progress| {
+        let items = takeout::scan_inbox(&inbox, &done_list(conn), unix_now());
+        let (opened, errors) = takeout::open_pending(&inbox, &items);
+        if opened.is_empty() && !errors.is_empty() {
+            anyhow::bail!("{}", errors.join("; "));
+        }
+        let (infos, archives): (Vec<_>, Vec<_>) = opened.into_iter().unzip();
+        let mut s = takeout::import(conn, library, &archives, cancel, &mut |p| progress(p.done, p.total))?;
+        s.import.errors.extend(errors);
+        // Remember what is fully imported; an export with unreadable files stays "new" so the next run retries them.
+        if !s.import.cancelled && s.import.failed == 0 {
+            let mut done = done_list(conn);
+            done.extend(infos.iter().map(|i| takeout::Done { name: i.name.clone(), size: i.size, mtime: i.mtime }));
+            db::set_setting(conn, "takeout_done", &serde_json::to_string(&done)?)?;
+        }
+        let cancelled = s.import.cancelled;
+        Ok((with_trips(conn, serde_json::to_value(&s)?, cancelled), cancelled))
+    });
+    start_job(app, state, "takeout_import", serde_json::json!({}), true, work)
+}
+
+#[tauri::command]
+pub fn takeout_import(app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
+    start_takeout_import(app, &state)
 }
 
 #[tauri::command]

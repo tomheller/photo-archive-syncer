@@ -7,6 +7,7 @@ mod geo;
 mod ingest;
 mod meta;
 mod query;
+mod takeout;
 mod thumbs;
 
 use tauri::Manager;
@@ -24,6 +25,7 @@ pub fn run() {
             let dir = app.path().app_data_dir()?;
             app.manage(commands::AppState::new(dir)?);
             commands::watch_devices(app.handle().clone());
+            commands::watch_inbox(app.handle().clone());
             Ok(())
         })
         .register_uri_scheme_protocol("media", |ctx, req| {
@@ -71,6 +73,10 @@ pub fn run() {
             commands::device_rename,
             commands::device_set_roots,
             commands::device_sync,
+            commands::takeout_status,
+            commands::takeout_set_inbox,
+            commands::takeout_set_auto,
+            commands::takeout_import,
             commands::import_folder,
             commands::cancel_job,
         ])

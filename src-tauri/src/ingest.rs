@@ -38,6 +38,16 @@ pub struct Progress {
     pub total: usize,
 }
 
+/// What an export knows about a file beyond its bytes (Google Takeout's JSON sidecar).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Sidecar {
+    /// When it was taken, UTC seconds.
+    pub taken_utc: Option<i64>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub favorite: bool,
+}
+
 struct Entry {
     /// A readable local file.
     path: PathBuf,
@@ -46,6 +56,7 @@ struct Entry {
     kind: Kind,
     size: u64,
     mtime: i64,
+    sidecar: Option<Sidecar>,
 }
 
 enum Prepared {
@@ -109,6 +120,7 @@ pub struct RemoteFile {
     pub path: String,
     pub size: u64,
     pub mtime: i64,
+    pub sidecar: Option<Sidecar>,
 }
 
 /// Import files from a device. Like `import_folder`, but each batch is first pulled into staging (a few dozen files at a
@@ -158,7 +170,7 @@ pub fn import_remote(
                 if got != f.size { anyhow::bail!("size changed while copying ({got} of {} bytes)", f.size) } else { Ok(()) }
             });
             match (ok, meta::kind_of(&dest)) {
-                (Ok(()), Some(kind)) => entries.push(Entry { path: dest, source_path: f.path, kind, size: f.size, mtime: f.mtime }),
+                (Ok(()), Some(kind)) => entries.push(Entry { path: dest, source_path: f.path, kind, size: f.size, mtime: f.mtime, sidecar: f.sidecar }),
                 (Err(e), _) => prepared.push(Prepared::Failed { error: format!("{}: {e:#}", f.path) }),
                 (Ok(()), None) => {}
             }
@@ -198,7 +210,7 @@ fn discover(folder: &Path, library: &Path) -> Vec<Entry> {
             let kind = meta::kind_of(e.path())?;
             let md = e.metadata().ok()?;
             let mtime = md.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
-            Some(Entry { source_path: e.path().to_string_lossy().into_owned(), path: e.into_path(), kind, size: md.len(), mtime })
+            Some(Entry { source_path: e.path().to_string_lossy().into_owned(), path: e.into_path(), kind, size: md.len(), mtime, sidecar: None })
         })
         .collect()
 }
@@ -213,7 +225,14 @@ fn prepare(entry: Entry, library: &Path, known: &HashSet<[u8; 32]>) -> Prepared 
     }
     let meta = meta::extract(&entry.path, entry.kind);
     let name = entry.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let date = dates::resolve(meta.exif_stamp, meta.video_stamp, &name, entry.mtime);
+    let mut date = dates::resolve(meta.exif_stamp, meta.video_stamp, &name, entry.mtime);
+    if meta.exif_stamp.is_none() {
+        // The export's own capture time beats a file name or video tag. Its zone is unknown, so use this computer's.
+        // Recorded as "from photo data": Google derives it from the capture itself.
+        if let Some(t) = entry.sidecar.as_ref().and_then(|s| s.taken_utc) {
+            date = ResolvedDate { utc: t, offset_min: dates::system_offset_at(t), source: dates::DateSource::Exif };
+        }
+    }
     let hex = hex(&hash);
     let has_thumb = match entry.kind {
         Kind::Photo => thumbs::generate_photo(&entry.path, library, &hex, meta.orientation),
@@ -253,6 +272,12 @@ fn commit_batch(conn: &mut Connection, library: &Path, source_id: i64, batch: Ve
                     continue;
                 }
                 let rel = place_file(library, &staged, &entry.path, &hex, date)?;
+                let sc = entry.sidecar.clone().unwrap_or_default();
+                let (lat, lon, geo) = match (meta.lat, meta.lon, sc.lat, sc.lon) {
+                    (Some(a), Some(b), _, _) => (Some(a), Some(b), Some("exif")),
+                    (_, _, Some(a), Some(b)) => (Some(a), Some(b), Some("takeout")),
+                    _ => (None, None, None),
+                };
                 tx.execute(
                     "INSERT INTO assets (kind, path, size_bytes, content_hash, width, height, duration_ms, orientation,
                         taken_at_utc, utc_offset_min, taken_at_source, lat, lon, geo_source, camera_make, camera_model,
@@ -262,11 +287,14 @@ fn commit_batch(conn: &mut Connection, library: &Path, source_id: i64, batch: Ve
                         entry.kind.as_str(), rel, entry.size as i64, hash.as_slice(),
                         meta.width, meta.height, meta.duration_ms, meta.orientation,
                         date.utc, date.offset_min, date.source.as_str(),
-                        meta.lat, meta.lon, meta.lat.map(|_| "exif"), meta.make, meta.model,
+                        lat, lon, geo, meta.make, meta.model,
                         now(), has_thumb as i64
                     ],
                 )?;
                 let asset_id = tx.last_insert_rowid();
+                if sc.favorite {
+                    tx.execute("UPDATE assets SET is_favorite = 1, favorited_at = ?2 WHERE id = ?1", params![asset_id, now()])?;
+                }
                 insert_occurrence(&tx, asset_id, source_id, &entry)?;
                 s.new_assets += 1;
                 if !has_thumb {
@@ -286,6 +314,15 @@ fn link_existing(tx: &rusqlite::Transaction, source_id: i64, entry: &Entry, hash
     match id {
         Some(id) => {
             insert_occurrence(tx, id, source_id, entry)?;
+            // What the export adds to something we already have: a favorite is never lost, a missing location is filled in.
+            if let Some(sc) = &entry.sidecar {
+                if sc.favorite {
+                    tx.execute("UPDATE assets SET is_favorite = 1, favorited_at = coalesce(favorited_at, ?2) WHERE id = ?1", params![id, now()])?;
+                }
+                if let (Some(lat), Some(lon)) = (sc.lat, sc.lon) {
+                    tx.execute("UPDATE assets SET lat = ?2, lon = ?3, geo_source = 'takeout' WHERE id = ?1 AND lat IS NULL", params![id, lat, lon])?;
+                }
+            }
             Ok(true)
         }
         None => Ok(false),
