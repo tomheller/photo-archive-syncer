@@ -9,6 +9,7 @@ export type Granularity = 'year' | 'month' | 'day';
 export type Filter = {
   favoritesOnly?: boolean; kind?: 'photo' | 'video'; hasLocation?: boolean;
   trashed?: boolean; hideWhatsapp?: boolean; sourceId?: number; stackDuplicates?: boolean;
+  tripId?: number; hideInferred?: boolean;
 };
 export type SourceInfo = { id: number; kind: string; name: string; items: number };
 export type TrashStats = { count: number; bytes: number };
@@ -18,6 +19,8 @@ export type Item = {
   width: number | null; height: number | null; durationMs: number | null; takenAtUtc: number; utcOffsetMin: number;
   /** Open duplicate group this entry stands for, and how many live copies it holds (stack of 2+). */
   stackId?: number | null; stackCount?: number;
+  /** In a trip view: attached by date only, no location of its own. */
+  inferred?: boolean;
   /** Browser-only placeholder fill (mock data). */
   bg?: string;
 };
@@ -26,6 +29,7 @@ export type Detail = {
   durationMs: number | null; takenAtUtc: number; utcOffsetMin: number; takenAtSource: string;
   lat: number | null; lon: number | null; cameraMake: string | null; cameraModel: string | null; favorite: boolean;
   occurrences: { sourceKind: string; sourceName: string; sourcePath: string }[];
+  trip?: { id: number; name: string } | null;
 };
 export type Summary = {
   discovered: number; skippedUnchanged: number; newAssets: number; alreadyInLibrary: number;
@@ -36,6 +40,17 @@ export type JobEvent = {
   id: number; kind: 'import_folder' | 'dup_scan' | string; state: 'running' | 'done' | 'failed' | 'cancelled';
   done: number; total: number; summary: (Summary & ScanSummary) | null; error: string | null;
 };
+
+export type TripCard = {
+  id: number; name: string; startUtc: number; endUtc: number; utcOffsetMin: number; auto: boolean; locked: boolean; reviewed: boolean;
+  items: number; photos: number; videos: number; dayCount: number; inferred: number; places: string[];
+  coverId: number | null; centerLat: number | null; centerLon: number | null;
+};
+export type TripDay = { date: string; place: string | null; items: number; lat: number | null; lon: number | null };
+export type TripDetail = TripCard & { days: TripDay[] };
+export type TripsOverview = { trips: TripCard[]; unreviewed: number };
+export type TripSettings = { homes: { lat: number; lon: number }[]; homesAuto: boolean; minKm: number; gapHours: number; homeNames: string[] };
+export type DetectSummary = { trips: number; newTrips: number; homeFound: boolean };
 
 export type Tier = 'exact' | 'very' | 'similar';
 export type DupMember = {
@@ -70,6 +85,20 @@ export const dupUndo = (groupIds: number[]) => invoke<number>('dup_undo', { grou
 export const dupScan = () => invoke<number>('dup_scan');
 export const dupGetSensitivity = () => invoke<Sensitivity>('dup_get_sensitivity');
 export const dupSetSensitivity = (level: Sensitivity) => invoke<void>('dup_set_sensitivity', { level });
+export const tripsList = () => invoke<TripsOverview>('trips_list');
+export const tripGet = (id: number) => invoke<TripDetail>('trip_get', { id });
+export const tripsDetect = () => invoke<DetectSummary>('trips_detect');
+export const tripsMarkReviewed = () => invoke<void>('trips_mark_reviewed');
+export const tripRename = (id: number, name: string) => invoke<void>('trip_rename', { id, name });
+export const tripSetCover = (id: number, assetId: number) => invoke<void>('trip_set_cover', { id, assetId });
+export const tripSetLocked = (id: number, locked: boolean) => invoke<void>('trip_set_locked', { id, locked });
+export const tripRemoveItems = (id: number, assetIds: number[]) => invoke<void>('trip_remove_items', { id, assetIds });
+export const tripAddItems = (id: number, assetIds: number[]) => invoke<void>('trip_add_items', { id, assetIds });
+export const tripsMerge = (ids: number[]) => invoke<number>('trips_merge', { ids });
+export const tripSplit = (id: number, day: string) => invoke<number>('trip_split', { id, day });
+export const tripDelete = (id: number) => invoke<void>('trip_delete', { id });
+export const tripsGetSettings = () => invoke<TripSettings>('trips_get_settings');
+export const tripsSetSettings = (settings: TripSettings) => invoke<DetectSummary>('trips_set_settings', { settings });
 export const libraryInfo = () => invoke<{ path: string; items: number }>('library_info');
 export const importFolder = (path: string) => invoke<number>('import_folder', { path });
 export const cancelJob = (id: number) => invoke<boolean>('cancel_job', { id });

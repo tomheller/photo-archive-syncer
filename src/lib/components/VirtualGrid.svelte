@@ -18,10 +18,12 @@
     ontoggle: (id: number) => void;
     onfavorite: (id: number, value: boolean) => void;
     onstack?: (groupId: number) => void;
+    /** Custom section heading (trip days). */
+    labelFor?: (key: string) => string;
     onescape?: () => void;
     ondelete?: () => void;
   };
-  let { zoom, cols, selected, focusIndex = $bindable(0), showWa = true, selectMode = false, onopen, ontoggle, onfavorite, onstack, onescape, ondelete }: Props = $props();
+  let { zoom, cols, selected, focusIndex = $bindable(0), showWa = true, selectMode = false, onopen, ontoggle, onfavorite, onstack, labelFor, onescape, ondelete }: Props = $props();
 
   const SIDE_L = 20, SIDE_R = 52; // left gutter; right gutter holds the scrubber
   let scroller: HTMLDivElement;
@@ -153,7 +155,7 @@
     <div class="vgc" style="height:{layout.height}px;margin:0 {SIDE_R}px 0 {SIDE_L}px">
       {#each following as s (s.key)}
         <div class="sec" class:y={zoom === 'year'} style="position:absolute;left:0;right:0;top:{s.top}px;height:{headerH}px">
-          <h2>{sectionLabel(s.key, zoom)}</h2><span class="cnt">{countLabel(library.sections[s.index].photos, library.sections[s.index].videos)}</span>
+          <h2>{labelFor ? labelFor(s.key) : sectionLabel(s.key, zoom)}</h2><span class="cnt">{countLabel(library.sections[s.index].photos, library.sections[s.index].videos)}</span>
         </div>
       {/each}
       {#each visible as i (i)}
@@ -166,7 +168,7 @@
   {#if layout.sections[curSec]}
     {@const s = layout.sections[curSec]}
     <div class="sec pin" class:y={zoom === 'year'} style="left:{SIDE_L}px;right:{SIDE_R}px;height:{headerH}px;transform:translateY({pinnedY}px)">
-      <h2>{sectionLabel(s.key, zoom)}</h2><span class="cnt">{countLabel(library.sections[curSec].photos, library.sections[curSec].videos)}</span>
+      <h2>{labelFor ? labelFor(s.key) : sectionLabel(s.key, zoom)}</h2><span class="cnt">{countLabel(library.sections[curSec].photos, library.sections[curSec].videos)}</span>
     </div>
   {/if}
 

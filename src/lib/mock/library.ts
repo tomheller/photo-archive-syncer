@@ -1,6 +1,7 @@
 // Deterministic fake library for the browser (npm run dev) so the grid can be built and benchmarked at 50k items.
 import type { Item, Section, Granularity, Filter } from '#lib/api';
 import { stacks, links } from '#lib/mock/links';
+import { tripState } from '#lib/mock/tripstate';
 
 const N = 50_000;
 const hash = (i: number) => { let h = (i + 1) * 2654435761 >>> 0; h ^= h >>> 15; h = Math.imul(h, 2246822519) >>> 0; return (h ^ (h >>> 13)) >>> 0; };
@@ -31,20 +32,24 @@ function isVideo(i: number) { return hash(i) % 17 === 0; }
 
 /** Mock indexes matching the filter, newest first (= ascending index, the list is generated newest-first). */
 function matching(f: Filter): number[] {
-  const key = JSON.stringify([f, favs.size, trashed.size, links.version]);
+  const key = JSON.stringify([f, favs.size, trashed.size, links.version, f.tripId !== undefined ? tripState.version : 0]);
   if (key === orderKey) return order;
   // Other copies of an open duplicate group fold into the stack, while its recommended copy is still around.
   const folded = new Set<number>();
   if (f.stackDuplicates && !f.trashed) for (const st of stacks) if (st.open && !trashed.has(st.primary)) for (const m of st.members) if (m !== st.primary) folded.add(m);
   const out: number[] = [];
+  const trip = f.tripId !== undefined ? tripState.get(f.tripId) : undefined;
+  if (f.tripId !== undefined && !trip) return (orderKey = key, order = out);
   for (let i = 0; i < N; i++) {
     if (folded.has(i)) continue;
+    if (trip && (!trip.members.has(i) || (f.hideInferred && tripState.inferred(i)))) continue;
     if (!!f.trashed !== trashed.has(i)) continue;
     if (f.favoritesOnly && !favs.has(i)) continue;
     if (f.kind && (f.kind === 'video') !== isVideo(i)) continue;
     if (f.hasLocation) continue; // the mock has no GPS
     out.push(i);
   }
+  if (trip) out.reverse(); // a trip reads oldest first
   orderKey = key; order = out;
   return out;
 }
@@ -62,7 +67,7 @@ export function mockSections(g: Granularity, f: Filter = {}): Section[] {
   return out;
 }
 
-function dayOf(i: number): Day {
+export function dayOf(i: number): Day {
   let lo = 0, hi = days.length - 1;
   while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (days[mid].start <= i) lo = mid; else hi = mid - 1; }
   return days[lo];
@@ -75,12 +80,13 @@ export function mockItem(i: number): Item {
     `radial-gradient(circle at 32% 36%,${b},${a} 42%,${c})`, `linear-gradient(200deg,${a},${b} 46%,${c} 46%,${a})`][i % 4];
   const video = isVideo(i);
   return { id: i + 1, kind: video ? 'video' : 'photo', favorite: favs.has(i), hasThumb: false, width: 4032, height: 3024,
-    durationMs: video ? 8000 + (h % 50000) : null, takenAtUtc: d.midnight + 9 * 3600 + (i - d.start) * 600, utcOffsetMin: 0, bg };
+    durationMs: video ? 8000 + (h % 50000) : null, takenAtUtc: d.midnight + 9 * 3600 + (i - d.start) * 600, utcOffsetMin: 0, bg, inferred: tripState.inferred(i) };
 }
 
 export function mockItems(offset: number, limit: number, f: Filter = {}): Item[] {
   return matching(f).slice(offset, offset + limit).map((i) => {
     const it = mockItem(i);
+    if (f.tripId === undefined) it.inferred = false;
     const st = f.stackDuplicates && !f.trashed ? stacks.find((s) => s.open && s.primary === i) : undefined;
     const live = st ? st.members.filter((m) => !trashed.has(m)).length : 0;
     if (st && live >= 2) { it.stackId = st.gid; it.stackCount = live; }

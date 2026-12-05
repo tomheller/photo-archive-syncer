@@ -27,6 +27,7 @@
       {:else}
         <i class="ph" style="background:{item.bg ?? 'var(--surface-3)'}"></i>
       {/if}
+      {#if item.inferred}<span class="infm" title="Placed in this trip by its date, no location of its own"></span>{/if}
       {#if selected}
         <span class="chk"><Icon name="check" /></span>
       {:else}

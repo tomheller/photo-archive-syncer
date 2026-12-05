@@ -768,6 +768,26 @@ mod tests {
     }
 
     #[test]
+    fn trip_view_lists_oldest_first_and_can_hide_inferred() {
+        use crate::query::{get_items, get_sections, Filter};
+        let conn = library();
+        let lisbon = list_trips(&conn).unwrap().trips.pop().unwrap();
+        let f = Filter { trip_id: Some(lisbon.id), ..Default::default() };
+        let items = get_items(&conn, 0, 50, &f).unwrap();
+        assert_eq!(items.len(), 6);
+        assert!(items.windows(2).all(|w| w[0].taken_at_utc <= w[1].taken_at_utc), "oldest first");
+        assert_eq!(items.iter().filter(|i| i.inferred).count(), 1);
+        let secs = get_sections(&conn, "day", &f).unwrap();
+        assert!(secs.windows(2).all(|w| w[0].key < w[1].key));
+        assert_eq!(secs.iter().map(|s| s.photos).sum::<i64>(), 6);
+        let hidden = Filter { hide_inferred: true, ..f };
+        assert_eq!(get_items(&conn, 0, 50, &hidden).unwrap().len(), 5);
+        // the library itself is unaffected and still newest first
+        let all = get_items(&conn, 0, 100, &Filter::default()).unwrap();
+        assert!(all.windows(2).all(|w| w[0].taken_at_utc >= w[1].taken_at_utc) && all.iter().all(|i| !i.inferred));
+    }
+
+    #[test]
     fn edits_protect_a_trip_from_regeneration() {
         let mut conn = library();
         let lisbon = list_trips(&conn).unwrap().trips.pop().unwrap();

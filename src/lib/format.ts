@@ -46,3 +46,23 @@ export function fmtDateTime(utc: number, offsetMin: number): { date: string; tim
 export const DATE_SOURCE: Record<string, string> = {
   exif: 'from photo data', video_meta: 'from video data', filename: 'from file name', mtime: 'from file date', manual: 'set by you'
 };
+
+const MON = MONTHS.map((m) => m.slice(0, 3));
+const parts = (utc: number, off: number) => { const d = new Date((utc + off * 60) * 1000); return { y: d.getUTCFullYear(), m: d.getUTCMonth(), d: d.getUTCDate() }; };
+
+/** "4–9 Mar 2024" · "28 Feb – 3 Mar 2024" · "28 Dec 2023 – 3 Jan 2024" · "4 Mar 2024". */
+export function dateRange(startUtc: number, endUtc: number, off = 0): string {
+  const a = parts(startUtc, off), b = parts(endUtc, off);
+  if (a.y === b.y && a.m === b.m) return a.d === b.d ? `${a.d} ${MON[a.m]} ${a.y}` : `${a.d}–${b.d} ${MON[a.m]} ${a.y}`;
+  if (a.y === b.y) return `${a.d} ${MON[a.m]} – ${b.d} ${MON[b.m]} ${a.y}`;
+  return `${a.d} ${MON[a.m]} ${a.y} – ${b.d} ${MON[b.m]} ${b.y}`;
+}
+
+/** Trip day heading: "Day 2 · Tue 5 Mar · Sintra". `first` is the trip's first local day, YYYY-MM-DD. */
+export function tripDayLabel(key: string, first: string, place?: string | null): string {
+  const t = (k: string) => { const [y, m, d] = k.split('-').map(Number); return Date.UTC(y, m - 1, d); };
+  const n = Math.round((t(key) - t(first)) / 86_400_000) + 1;
+  const [y, m, d] = key.split('-').map(Number);
+  const dow = DAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()].slice(0, 3);
+  return `Day ${n} · ${dow} ${d} ${MON[m - 1]}${place ? ` · ${place}` : ''}`;
+}

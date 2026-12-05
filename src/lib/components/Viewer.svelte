@@ -103,6 +103,10 @@
           {#if detail}<dt>File</dt><dd style="word-break:break-all">{detail.path}</dd>{/if}
         </dl>
       {/if}
+      {#if detail?.trip}
+        <h4 class="up" style="margin:20px 0 8px">Trip</h4>
+        <a class="t12 triplink" href="/trips/{detail.trip.id}" onclick={onclose}>{detail.trip.name}</a>
+      {/if}
       {#if detail?.occurrences.length}
         <h4 class="up" style="margin:20px 0 8px">Seen in</h4>
         {#each detail.occurrences as o (o.sourcePath)}
@@ -136,6 +140,7 @@
   .kv { display: grid; grid-template-columns: 72px 1fr; gap: 10px 12px; font-size: 12px; margin: 12px 0 0; }
   .kv dt { color: #a3a29e; } .kv dd { margin: 0; }
   .fav { color: var(--favorite); }
+  .triplink { color: var(--accent); text-decoration: none; } .triplink:hover { text-decoration: underline; }
   .btn { height: 32px; min-width: 32px; padding: 0 8px; gap: 6px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; border: 1px solid transparent; background: none; color: inherit; cursor: pointer; }
   .btn:hover { background: rgba(255,255,255,.1); } .btn.on { background: var(--accent-soft); border-color: var(--accent); }
   @media (prefers-reduced-motion: reduce) { .info { animation: none; } }

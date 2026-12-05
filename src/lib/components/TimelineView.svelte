@@ -6,17 +6,23 @@
   import Viewer from './Viewer.svelte';
   import FilterPopover from './FilterPopover.svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
+  import TripCover from './TripCover.svelte';
+  import TripPicker from './TripPicker.svelte';
   import { goto } from '$app/navigation';
   import { ui, type Zoom } from '#lib/ui.svelte';
   import { jobs } from '#lib/jobs.svelte';
   import { library } from '#lib/library.svelte';
   import { toasts } from '#lib/toasts.svelte';
-  import { fmtBytes } from '#lib/format';
-  import { inTauri, type Filter } from '#lib/api';
+  import { fmtBytes, dateRange, tripDayLabel } from '#lib/format';
+  import { trips } from '#lib/trips';
+  import { inTauri, type Filter, type TripDetail } from '#lib/api';
 
-  // One component serves Library, Favorites and Trash: they are the same grid under different filters (plan 6.2).
-  let { mode }: { mode: 'library' | 'favorites' | 'trash' } = $props();
+  // One component serves Library, Favorites, Trash and a single Trip: they are the same grid under different filters (plan 6.2).
+  let { mode, tripId }: { mode: 'library' | 'favorites' | 'trash' | 'trip'; tripId?: number } = $props();
   const trashView = $derived(mode === 'trash');
+  const tripView = $derived(mode === 'trip');
+  // A trip is read by day, whatever the Library zoom is.
+  const zoomLevel = $derived<Zoom>(tripView ? 'day' : ui.zoom);
 
   const zooms: { id: Zoom; label: string }[] = [
     { id: 'year', label: 'Year' },
@@ -25,7 +31,7 @@
   ];
   // Tile size slider (1 large .. 5 small) → columns; denser for Year, larger for Day.
   const base: Record<Zoom, number> = { year: 14, month: 10, day: 6 };
-  const cols = $derived(Math.max(3, base[ui.zoom] + (ui.tileSize - 3) * 2));
+  const cols = $derived(Math.max(3, base[zoomLevel] + (ui.tileSize - 3) * 2));
   const n = (v: number) => v.toLocaleString('en');
   const plural = (c: number, one: string) => `${n(c)} ${one}${c === 1 ? '' : 's'}`;
 
@@ -35,8 +41,92 @@
   let filterOpen = $state(false);
   let confirm = $state<{ ids: number[] | null; count: number; bytes: number } | null>(null);
 
+  // ---- trip state ----
+  let trip = $state<TripDetail | null>(null);
+  let hideInferred = $state(false);
+  let heroOpen = $state(true);
+  let picker = $state<null | { kind: 'merge' } | { kind: 'add'; ids: number[] }>(null);
+  let splitOpen = $state(false);
+  let splitDay = $state('');
+  let renaming = $state(false);
+  let nameDraft = $state('');
+  let confirmTrip = $state(false);
+
+  async function loadTrip() {
+    if (!tripView || tripId === undefined) return;
+    try { trip = await trips.get(tripId); } catch { trip = null; void goto('/trips'); }
+  }
+  async function refreshTrip() { await loadTrip(); await library.reload(); }
+  $effect(() => { if (tripView) untrack(() => void loadTrip()); });
+
+  const firstDay = $derived(trip?.days[0]?.date ?? '');
+  const placeByDay = $derived(new Map((trip?.days ?? []).map((d) => [d.date, d.place])));
+  const labelFor = $derived(tripView ? (key: string) => tripDayLabel(key, firstDay || key, placeByDay.get(key)) : undefined);
+  // Days with no location of their own take the place of the day before, so the route has no gaps.
+  const stops = $derived.by(() => {
+    let last: string | null = null;
+    return (trip?.days ?? []).map((d) => { last = d.place ?? last; return { day: tripDayLabel(d.date, firstDay).split(' · ')[0], place: last ?? 'No location', items: d.items }; });
+  });
+
+  async function guard(fn: () => Promise<unknown>) {
+    try { await fn(); } catch (e) { toasts.show(String(e instanceof Error ? e.message : e)); }
+  }
+  async function saveName() {
+    if (!renaming) return; // Enter and the blur it causes both land here
+    const name = nameDraft.trim();
+    renaming = false;
+    if (!trip || !name || name === trip.name) return;
+    await guard(async () => { await trips.rename(trip!.id, name); await loadTrip(); });
+  }
+  const toggleLock = () => trip && guard(async () => { await trips.setLocked(trip!.id, !trip!.locked); await loadTrip(); toasts.show(trip!.locked ? 'Locked. This trip is never changed automatically.' : 'Unlocked'); });
+  const setCover = (id: number) => trip && guard(async () => { await trips.setCover(trip!.id, id); selected.clear(); ui.selectMode = false; await loadTrip(); toasts.show('Cover changed'); });
+  async function removeFromTrip(ids: number[]) {
+    if (!trip || !ids.length) return;
+    const t = trip.id;
+    await guard(async () => {
+      await trips.removeItems(t, ids);
+      selected.clear();
+      toasts.show(`Removed ${plural(ids.length, 'item')} from this trip. They stay in your library.`, {
+        actionLabel: 'Undo', action: () => void guard(async () => { await trips.addItems(t, ids); await refreshTrip(); })
+      });
+      await refreshTrip();
+    });
+  }
+  async function pickTrip(target: number) {
+    const p = picker;
+    picker = null;
+    if (!p) return;
+    if (p.kind === 'add') {
+      await guard(async () => {
+        await trips.addItems(target, p.ids);
+        selected.clear();
+        ui.selectMode = false;
+        toasts.show(`Added ${plural(p.ids.length, 'item')} to the trip`, { actionLabel: 'View', action: () => void goto(`/trips/${target}`) });
+      });
+    } else if (trip) {
+      await guard(async () => {
+        const keep = await trips.merge([trip!.id, target]);
+        toasts.show('Trips merged');
+        if (keep !== trip!.id) void goto(`/trips/${keep}`); else await refreshTrip();
+      });
+    }
+  }
+  async function doSplit() {
+    const day = splitDay;
+    splitOpen = false;
+    if (!trip || !day) return;
+    await guard(async () => { await trips.split(trip!.id, day); toasts.show('Split into two trips'); await refreshTrip(); });
+  }
+  async function deleteTrip() {
+    confirmTrip = false;
+    if (!trip) return;
+    await guard(async () => { await trips.remove(trip!.id); toasts.show('Trip deleted. Its photos and videos are still in your library.'); void goto('/trips'); });
+  }
+
   const filter = $derived<Filter>(
-    trashView
+    tripView
+      ? { tripId: trip?.id ?? -1, hideInferred: hideInferred || undefined, kind: ui.filter.kind }
+      : trashView
       ? { trashed: true, kind: ui.filter.kind }
       : {
           // Possible duplicates fold into one stack, but only in the plain library: with a filter on,
@@ -53,17 +143,17 @@
   // Selection never carries across views or filters: ids from another list would be surprising targets.
   $effect(() => { void mode; untrack(() => { selected.clear(); ui.selectMode = false; viewerIndex = null; filterOpen = false; }); });
   $effect(() => {
-    const f = filter, z = ui.zoom;
+    const f = filter, z = zoomLevel;
     untrack(() => {
       library.setFilter(f);
       void library.loadSections(z);
     });
   });
   // An import finished: everything may have changed. While one runs, refresh calmly.
-  $effect(() => { if (jobs.revision) untrack(() => void library.reload()); });
+  $effect(() => { if (jobs.revision) untrack(() => { void library.reload(); void loadTrip(); }); });
   $effect(() => {
     if (!inTauri || jobs.current?.state !== 'running') return;
-    const t = setInterval(() => void library.loadSections(ui.zoom), 3000);
+    const t = setInterval(() => void library.loadSections(zoomLevel), 3000);
     return () => clearInterval(t);
   });
 
@@ -134,9 +224,11 @@
     if (viewerIndex !== null && viewerIndex >= library.total) viewerIndex = library.total ? library.total - 1 : null;
   }
 
-  const title = $derived(mode === 'favorites' ? 'Favorites' : mode === 'trash' ? 'Trash' : 'Library');
+  const title = $derived(mode === 'favorites' ? 'Favorites' : mode === 'trash' ? 'Trash' : mode === 'trip' ? (trip?.name ?? 'Trip') : 'Library');
+  const oneSelectedId = $derived(selected.size === 1 ? [...selected][0] : null);
   const emptyCopy = $derived(
-    mode === 'trash' ? { h: 'Trash is empty', p: 'Items you move to Trash wait here for 30 days before they are removed.' }
+    tripView ? { h: hideInferred ? 'Nothing left once inferred items are hidden' : 'This trip is empty', p: hideInferred ? 'Turn off “Hide inferred” to see them.' : 'Items you remove from a trip stay in your library.' }
+    : mode === 'trash' ? { h: 'Trash is empty', p: 'Items you move to Trash wait here for 30 days before they are removed.' }
     : mode === 'favorites' ? { h: 'No favorites yet', p: 'Press F on a photo, or click the heart on a tile, to keep it here.' }
     : ui.activeFilters ? { h: 'Nothing matches these filters', p: 'Try removing a filter to see more.' }
     : { h: 'Your library is empty', p: 'Import a folder of photos and videos. They are copied into your library; the originals are never changed.' }
@@ -155,16 +247,27 @@
       <button class="btn out-d" onclick={() => askDelete([...selected])}><Icon name="trash" />Delete permanently…</button>
     {:else}
       <button class="btn" onclick={favoriteSelection}><Icon name="heart" />Favorite</button>
+      {#if tripView}
+        {#if oneSelectedId !== null}<button class="btn" onclick={() => setCover(oneSelectedId!)}>Set as cover</button>{/if}
+        <button class="btn" onclick={() => removeFromTrip([...selected])}>Remove from trip</button>
+      {:else}
+        <button class="btn" onclick={() => (picker = { kind: 'add', ids: [...selected] })}><Icon name="map" />Add to trip…</button>
+      {/if}
       <button class="btn" onclick={() => trash([...selected])}><Icon name="trash" />Move to Trash</button>
     {/if}
     <button class="btn ghost" onclick={() => selected.clear()}>Clear</button>
   </header>
 {:else}
   <header class="top">
+    {#if tripView}
+      <a class="btn icon ghost" href="/trips" aria-label="Back to trips"><svg class="i" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg></a>
+      <div class="ttl"><a class="dim crumb" href="/trips">Trips</a><span class="faint">/</span><h1 class="h15">{title}</h1><span class="dim t12">{n(library.total)} {library.total === 1 ? 'item' : 'items'}</span></div>
+    {:else}
     <div class="ttl">
       {#if mode === 'favorites'}<span style="color:var(--favorite);display:inline-flex"><Icon name="heart" filled size="l" /></span>{/if}
       <h1 class="h20">{title}</h1><span class="dim t12">{n(library.total)} {library.total === 1 ? 'item' : 'items'}</span>
     </div>
+    {/if}
     <div class="grow"></div>
     {#if trashView}
       <span class="dim t12">Items are removed after 30 days.</span>
@@ -172,12 +275,21 @@
     {:else if inTauri && mode === 'library'}
       <button class="btn" onclick={() => jobs.importFolder()} disabled={jobs.current?.state === 'running'}>Import folder…</button>
     {/if}
+    {#if tripView}
+      {#if trip && trip.inferred > 0}
+        <button class="btn" class:on={hideInferred} aria-pressed={hideInferred} title="Items placed in this trip by their date, without a location of their own" onclick={() => (hideInferred = !hideInferred)}>
+          <Icon name="filter" />Hide inferred<span class="chip" style="height:18px;padding:0 6px;font-size:11px">{n(trip.inferred)}</span>
+        </button>
+      {/if}
+      <button class="btn" class:on={heroOpen} aria-pressed={heroOpen} onclick={() => (heroOpen = !heroOpen)}>Overview</button>
+    {:else}
     <div class="seg" role="group" aria-label="Zoom level">
       {#each zooms as z (z.id)}
         <button class:on={ui.zoom === z.id} aria-pressed={ui.zoom === z.id} onclick={() => (ui.zoom = z.id)}>{z.label}</button>
       {/each}
     </div>
     <button class="btn icon" class:on={filterOpen || ui.activeFilters > 0} data-filter-btn aria-label={ui.activeFilters ? `Filter, ${ui.activeFilters} active` : 'Filter'} aria-expanded={filterOpen} title="Filter" onclick={() => (filterOpen = !filterOpen)}><Icon name="filter" /></button>
+    {/if}
     <label class="fx ai g8 dim" title="Tile size"><Icon name="grid" /><input class="rng" type="range" min="1" max="5" bind:value={ui.tileSize} style="width:84px" aria-label="Tile size" /></label>
     <button class="btn icon" class:on={ui.selectMode} aria-pressed={ui.selectMode} aria-label="Select items" title="Select" onclick={() => (ui.selectMode = !ui.selectMode)}><Icon name="select" /></button>
     <button class="btn icon" aria-label={ui.theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'} onclick={() => ui.toggleTheme()}><Icon name={ui.theme === 'dark' ? 'sun' : 'moon'} /></button>
@@ -185,7 +297,46 @@
 {/if}
 
 <div class="content">
-  {#if library.loaded && library.total === 0}
+ <div class="col">
+  {#if tripView && trip && heroOpen}
+    <div class="thero">
+      <div class="hero">
+        <TripCover id={trip.coverId} />
+        <div class="scr"></div>
+        <div class="act">
+          <button class="hbtn" onclick={() => { ui.selectMode = true; toasts.show('Pick a photo, then choose Set as cover.'); }}>Change cover</button>
+          <button class="hbtn" onclick={() => (picker = { kind: 'merge' })}>Merge with…</button>
+          <button class="hbtn" disabled={trip.days.length < 2} onclick={() => { splitDay = trip!.days[1]?.date ?? ''; splitOpen = true; }}>Split at day</button>
+          <button class="hbtn" aria-pressed={trip.locked} onclick={toggleLock}>{trip.locked ? 'Unlock' : 'Lock'}</button>
+          <button class="hbtn" onclick={() => (confirmTrip = true)}>Delete trip</button>
+        </div>
+        <div class="tt">
+          <div class="fx ai g12">
+            {#if renaming}
+              <!-- svelte-ignore a11y_autofocus -->
+              <input class="rn h32" bind:value={nameDraft} aria-label="Trip name" autofocus onblur={saveName}
+                onkeydown={(e) => { if (e.key === 'Enter') void saveName(); else if (e.key === 'Escape') { renaming = false; } }} />
+            {:else}
+              <h2 class="h32">{trip.name}</h2>
+              <button class="hbtn sq" aria-label="Rename trip" title="Rename" onclick={() => { nameDraft = trip!.name; renaming = true; }}><svg class="i" viewBox="0 0 24 24"><path d="M4 20l4-1 11-11-3-3L5 16zM14 7l3 3" /></svg></button>
+            {/if}
+            {#if trip.auto}<span class="tag">Auto</span>{/if}
+            {#if trip.locked}<span class="tag" style="border-style:solid">Locked</span>{/if}
+          </div>
+          <div style="margin-top:6px;opacity:.85">{dateRange(trip.startUtc, trip.endUtc, trip.utcOffsetMin)} · {n(trip.items)} items · {n(trip.dayCount)} {trip.dayCount === 1 ? 'day' : 'days'}{#if trip.places.length} · {trip.places.length} {trip.places.length === 1 ? 'place' : 'places'}{/if}</div>
+        </div>
+      </div>
+      {#if stops.length}
+        <ol class="route" aria-label="Route by day">
+          {#each stops as st, i (i)}
+            <li class="stop" class:cur={i === 0}><i></i><span class="t11 dim">{st.day}</span><span class="m">{st.place}</span></li>
+          {/each}
+        </ol>
+      {/if}
+    </div>
+  {/if}
+  <div class="gbox">
+  {#if library.loaded && library.total === 0 && (!tripView || trip)}
     <div class="page-in" style="max-width:480px;margin:12vh auto;text-align:center">
       <h2 class="h20">{emptyCopy.h}</h2>
       <p class="dim" style="margin:8px 0 16px">{emptyCopy.p}</p>
@@ -197,8 +348,9 @@
     </div>
   {:else}
     <VirtualGrid
-      zoom={ui.zoom}
+      zoom={zoomLevel}
       {cols}
+      {labelFor}
       {selected}
       bind:focusIndex
       showWa={!ui.filter.hideWhatsapp}
@@ -211,7 +363,9 @@
       ondelete={onDeleteKey}
     />
   {/if}
-  {#if filterOpen}<FilterPopover onclose={() => (filterOpen = false)} showFavoritesToggle={mode === 'library'} />{/if}
+  </div>
+ </div>
+  {#if filterOpen && !tripView}<FilterPopover onclose={() => (filterOpen = false)} showFavoritesToggle={mode === 'library'} />{/if}
 </div>
 
 {#if viewerIndex !== null}
@@ -228,3 +382,56 @@
     oncancel={() => (confirm = null)}
   />
 {/if}
+
+{#if picker}
+  <TripPicker
+    title={picker.kind === 'add' ? `Add ${plural(picker.ids.length, 'item')} to a trip` : 'Merge with another trip'}
+    hint={picker.kind === 'add' ? 'They are moved out of any trip they are in now.' : 'Everything goes into the earlier trip, which keeps its name.'}
+    exclude={picker.kind === 'merge' ? trip?.id : undefined}
+    onpick={(ids) => void pickTrip(ids[0])}
+    oncancel={() => (picker = null)}
+  />
+{/if}
+
+{#if splitOpen && trip}
+  <div class="veil" style="position:fixed" role="presentation" onclick={(e) => e.target === e.currentTarget && (splitOpen = false)}>
+    <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="sp-title">
+      <h3 id="sp-title">Split this trip</h3>
+      <p class="dim" style="margin-top:8px">The chosen day and everything after it moves to a new trip.</p>
+      <label class="fx col g8" style="margin-top:14px"><span class="t12 dim">Start the new trip on</span>
+        <select class="sel" bind:value={splitDay}>
+          {#each trip.days.slice(1) as d, i (d.date)}<option value={d.date}>{tripDayLabel(d.date, firstDay, d.place)}</option>{/each}
+        </select>
+      </label>
+      <div class="acts"><button class="btn" onclick={() => (splitOpen = false)}>Cancel</button><button class="btn pri" onclick={doSplit}>Split trip</button></div>
+    </div>
+  </div>
+{/if}
+
+{#if confirmTrip && trip}
+  <ConfirmDialog title="Delete this trip?" body="Its photos and videos stay in your library. They will not be grouped into a trip again automatically." confirmLabel="Delete trip" danger onconfirm={deleteTrip} oncancel={() => (confirmTrip = false)} />
+{/if}
+
+<style>
+  .col { position: absolute; inset: 0; display: flex; flex-direction: column; }
+  .gbox { position: relative; flex: 1; min-height: 0; }
+  .crumb { text-decoration: none; } .crumb:hover { color: var(--text); }
+  .thero { flex: none; padding: 14px 28px 0; }
+  .hero { position: relative; height: 190px; border-radius: var(--r-card); overflow: hidden; background: var(--surface-2); }
+  .hero .scr { position: absolute; left: 0; right: 0; bottom: 0; height: 130px; background: linear-gradient(180deg, transparent, rgba(8,8,9,.78)); }
+  .hero .tt { position: absolute; left: 22px; right: 22px; bottom: 16px; color: #fff; }
+  .hero .act { position: absolute; right: 14px; top: 14px; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  .hbtn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px; border-radius: var(--r-ctl); background: rgba(10,10,10,.6); color: #fff; font-size: 12px; font-weight: 500; border: 1px solid rgba(255,255,255,.14); cursor: pointer; }
+  .hbtn:hover:not(:disabled) { background: rgba(10,10,10,.82); }
+  .hbtn:disabled { opacity: .5; cursor: default; }
+  .hbtn.sq { width: 30px; padding: 0; justify-content: center; }
+  .hero :global(.tag) { height: 22px; }
+  .rn { background: rgba(10,10,10,.5); border: 1px solid rgba(255,255,255,.4); border-radius: var(--r-ctl); color: #fff; padding: 0 8px; min-width: 320px; outline: none; }
+  .route { list-style: none; margin: 0; padding: 18px 4px 6px; display: flex; overflow-x: auto; }
+  .stop { position: relative; flex: 1 0 110px; display: flex; flex-direction: column; gap: 2px; padding-top: 20px; }
+  .stop::before { content: ""; position: absolute; left: 0; right: 0; top: 5px; height: 2px; background: var(--border); }
+  .stop:first-child::before { left: 6px; } .stop:last-child::before { right: calc(100% - 6px); }
+  .stop i { position: absolute; left: 0; top: 0; width: 12px; height: 12px; border-radius: 50%; background: var(--bg); border: 2px solid var(--accent); }
+  .stop.cur i { background: var(--accent); }
+  .sel { height: 32px; padding: 0 8px; border-radius: var(--r-ctl); background: var(--surface-2); border: 1px solid var(--border); color: var(--text); font: inherit; }
+</style>

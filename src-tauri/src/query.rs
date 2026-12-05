@@ -26,6 +26,11 @@ pub struct Filter {
 }
 
 impl Filter {
+    /// A trip reads like a story, from its first day on; everything else is newest first.
+    fn order(&self) -> (&'static str, &'static str) {
+        if self.trip_id.is_some() { ("ASC", "taken_at_utc ASC, id ASC") } else { ("DESC", "taken_at_utc DESC, id DESC") }
+    }
+
     fn where_clause(&self) -> (String, Vec<Value>) {
         let mut sql = String::from(if self.trashed { "trashed_at IS NOT NULL" } else { "trashed_at IS NULL" });
         let mut args = vec![];
@@ -81,10 +86,11 @@ pub fn get_sections(conn: &Connection, granularity: &str, f: &Filter) -> Result<
         g => bail!("unknown granularity {g:?}"),
     };
     let (wh, args) = f.where_clause();
+    let (dir, _) = f.order();
     let sql = format!(
         "SELECT strftime('{fmt}', taken_at_utc + utc_offset_min * 60, 'unixepoch') AS k,
                 SUM(kind = 'photo'), SUM(kind = 'video')
-         FROM assets WHERE {wh} GROUP BY k ORDER BY k DESC"
+         FROM assets WHERE {wh} GROUP BY k ORDER BY k {dir}"
     );
     let mut stmt = conn.prepare(&sql)?;
     let mut offset = 0;
@@ -131,13 +137,14 @@ pub fn get_items(conn: &Connection, offset: i64, limit: i64, f: &Filter) -> Resu
     } else {
         "NULL, 0"
     };
+    let (_, order) = f.order();
     let inferred_col = match f.trip_id {
         Some(t) => format!("coalesce((SELECT ta.inferred FROM trip_assets ta WHERE ta.asset_id = assets.id AND ta.trip_id = {t}), 0)"),
         None => "0".to_string(),
     };
     let sql = format!(
         "SELECT id, kind, is_favorite, has_thumb, width, height, duration_ms, taken_at_utc, utc_offset_min, {stack_cols}, {inferred_col}
-         FROM assets WHERE {wh} ORDER BY taken_at_utc DESC, id DESC LIMIT ? OFFSET ?"
+         FROM assets WHERE {wh} ORDER BY {order} LIMIT ? OFFSET ?"
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params_from_iter(args), |r| {
