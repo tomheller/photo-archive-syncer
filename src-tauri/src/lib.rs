@@ -1,6 +1,7 @@
 mod commands;
 mod dates;
 mod db;
+mod dedupe;
 mod ingest;
 mod meta;
 mod query;
@@ -39,6 +40,15 @@ pub fn run() {
             commands::trash_stats,
             commands::delete_permanently,
             commands::list_sources,
+            commands::dup_scan,
+            commands::dup_get_sensitivity,
+            commands::dup_set_sensitivity,
+            commands::dup_overview,
+            commands::dup_group,
+            commands::dup_merge,
+            commands::dup_dismiss,
+            commands::dup_merge_all_exact,
+            commands::dup_undo,
             commands::import_folder,
             commands::cancel_job,
         ])

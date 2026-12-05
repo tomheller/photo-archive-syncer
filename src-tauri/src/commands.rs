@@ -1,6 +1,6 @@
 //! Tauri commands, app state, job bookkeeping and the `thumb://` protocol.
 
-use crate::{db, ingest, query, thumbs};
+use crate::{db, dedupe, ingest, query, thumbs};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -125,59 +125,153 @@ pub struct JobEvent {
     pub state: &'static str,
     pub done: usize,
     pub total: usize,
-    pub summary: Option<ingest::Summary>,
+    pub summary: Option<serde_json::Value>,
     pub error: Option<String>,
 }
 
-#[tauri::command]
-pub fn import_folder(path: String, app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
+/// What a job does: gets the writer connection, the library, the cancel flag and a progress callback;
+/// returns a JSON summary and whether it was cancelled.
+type Work = Box<dyn FnOnce(&mut Connection, &std::path::Path, &AtomicBool, &mut dyn FnMut(usize, usize)) -> anyhow::Result<(serde_json::Value, bool)> + Send>;
+
+fn new_job(conn: &Connection, kind: &str, payload: serde_json::Value) -> rusqlite::Result<i64> {
+    conn.execute(
+        "INSERT INTO jobs (kind, state, payload_json, created_at) VALUES (?1,'running',?2,strftime('%s','now'))",
+        rusqlite::params![kind, payload.to_string()],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// Run one job to completion, recording progress and the outcome. Returns true if it finished without error or cancel.
+fn run_job(app: &AppHandle, conn: &mut Connection, progress_conn: &Connection, library: &std::path::Path, id: i64, kind: &'static str, cancel: &AtomicBool, work: Work) -> bool {
+    let emit = |ev: JobEvent| {
+        let _ = app.emit("job-progress", ev);
+    };
+    let mut last = Instant::now() - Duration::from_secs(1);
+    let result = work(conn, library, cancel, &mut |done, total| {
+        // ~10 Hz, but always deliver the final tick
+        if last.elapsed() >= Duration::from_millis(100) || done == total {
+            last = Instant::now();
+            let _ = conn_progress(progress_conn, id, done, total);
+            emit(JobEvent { id, kind, state: "running", done, total, summary: None, error: None });
+        }
+    });
+    let (state_s, summary, error, ok): (&'static str, _, _, bool) = match result {
+        Ok((v, true)) => ("cancelled", Some(v), None, false),
+        Ok((v, false)) => ("done", Some(v), None, true),
+        Err(e) => ("failed", None, Some(format!("{e:#}")), false),
+    };
+    let _ = conn.execute(
+        "UPDATE jobs SET state = ?1, summary_json = ?2, error = ?3, finished_at = strftime('%s','now') WHERE id = ?4",
+        rusqlite::params![state_s, summary.as_ref().map(|s| s.to_string()), error, id],
+    );
+    emit(JobEvent { id, kind, state: state_s, done: 0, total: 0, summary, error });
+    ok
+}
+
+fn dup_scan_work(level: String) -> Work {
+    Box::new(move |conn, library, cancel, progress| {
+        let s = dedupe::scan(conn, library, &level, cancel, progress)?;
+        Ok((serde_json::to_value(&s)?, s.cancelled))
+    })
+}
+
+/// Start a background job (only one at a time, so writers never fight). `then_scan` chains a duplicate scan after it,
+/// as the plan asks: near-duplicates are checked after every import and on demand.
+fn start_job(app: AppHandle, state: &AppState, kind: &'static str, payload: serde_json::Value, then_scan: bool, work: Work) -> CmdResult<i64> {
     let mut running = state.running.lock().unwrap();
     if running.is_some() {
-        return Err("An import is already running.".into());
+        return Err("Another job is already running.".into());
     }
     let library = state.library.lock().unwrap().clone();
     let mut conn = db::open(&state.db_path).map_err(err)?;
     let progress_conn = db::open_reader(&state.db_path).map_err(err)?; // separate handle so the callback can record progress
-    conn.execute(
-        "INSERT INTO jobs (kind, state, payload_json, created_at) VALUES ('import_folder','running',?1,strftime('%s','now'))",
-        [serde_json::json!({ "path": path }).to_string()],
-    )
-    .map_err(err)?;
-    let id = conn.last_insert_rowid();
+    let level = db::get_setting(&conn, "dup_sensitivity").ok().flatten().unwrap_or_else(|| "normal".into());
+    let id = new_job(&conn, kind, payload).map_err(err)?;
     let cancel = Arc::new(AtomicBool::new(false));
     *running = Some((id, cancel.clone()));
     drop(running);
 
     std::thread::spawn(move || {
-        let emit = |ev: JobEvent| {
-            let _ = app.emit("job-progress", ev);
-        };
-        let mut last = Instant::now() - Duration::from_secs(1);
-        let result = ingest::import_folder(&mut conn, &library, &PathBuf::from(&path), &cancel, &mut |p| {
-            // ~10 Hz, but always deliver the final tick
-            if last.elapsed() >= Duration::from_millis(100) || p.done == p.total {
-                last = Instant::now();
-                let _ = conn_progress(&progress_conn, id, p);
-                emit(JobEvent { id, kind: "import_folder", state: "running", done: p.done, total: p.total, summary: None, error: None });
+        let ok = run_job(&app, &mut conn, &progress_conn, &library, id, kind, &cancel, work);
+        if ok && then_scan {
+            if let Ok(id2) = new_job(&conn, "dup_scan", serde_json::json!({ "after": kind })) {
+                *app.state::<AppState>().running.lock().unwrap() = Some((id2, cancel.clone())); // cancel now targets the scan
+                run_job(&app, &mut conn, &progress_conn, &library, id2, "dup_scan", &cancel, dup_scan_work(level));
             }
-        });
-        let (state_s, summary, error): (&'static str, _, _) = match result {
-            Ok(s) if s.cancelled => ("cancelled", Some(s), None),
-            Ok(s) => ("done", Some(s), None),
-            Err(e) => ("failed", None, Some(format!("{e:#}"))),
-        };
-        let _ = conn.execute(
-            "UPDATE jobs SET state = ?1, summary_json = ?2, error = ?3, finished_at = strftime('%s','now') WHERE id = ?4",
-            rusqlite::params![state_s, summary.as_ref().map(|s| serde_json::to_string(s).unwrap_or_default()), error, id],
-        );
+        }
         *app.state::<AppState>().running.lock().unwrap() = None;
-        emit(JobEvent { id, kind: "import_folder", state: state_s, done: 0, total: 0, summary, error });
     });
     Ok(id)
 }
 
-fn conn_progress(conn: &Connection, id: i64, p: ingest::Progress) -> rusqlite::Result<usize> {
-    conn.execute("UPDATE jobs SET progress_done = ?1, progress_total = ?2 WHERE id = ?3", rusqlite::params![p.done as i64, p.total as i64, id])
+#[tauri::command]
+pub fn import_folder(path: String, app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
+    let folder = PathBuf::from(&path);
+    let work: Work = Box::new(move |conn, library, cancel, progress| {
+        let s = ingest::import_folder(conn, library, &folder, cancel, &mut |p| progress(p.done, p.total))?;
+        let cancelled = s.cancelled;
+        Ok((serde_json::to_value(&s)?, cancelled))
+    });
+    start_job(app, &state, "import_folder", serde_json::json!({ "path": path }), true, work)
+}
+
+#[tauri::command]
+pub fn dup_scan(app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
+    let level = db::get_setting(&state.reader.lock().unwrap(), "dup_sensitivity").ok().flatten().unwrap_or_else(|| "normal".into());
+    start_job(app, &state, "dup_scan", serde_json::json!({}), false, dup_scan_work(level))
+}
+
+#[tauri::command]
+pub fn dup_get_sensitivity(state: State<AppState>) -> CmdResult<String> {
+    Ok(db::get_setting(&state.reader.lock().unwrap(), "dup_sensitivity").map_err(err)?.unwrap_or_else(|| "normal".into()))
+}
+
+#[tauri::command]
+pub fn dup_set_sensitivity(level: String, state: State<AppState>) -> CmdResult<()> {
+    if !["strict", "normal", "loose"].contains(&level.as_str()) {
+        return Err("Sensitivity must be strict, normal or loose.".into());
+    }
+    db::set_setting(&state.reader.lock().unwrap(), "dup_sensitivity", &level).map_err(err)
+}
+
+#[tauri::command]
+pub fn dup_overview(tier: Option<String>, sort: Option<String>, state: State<AppState>) -> CmdResult<dedupe::Overview> {
+    dedupe::overview(&state.reader.lock().unwrap(), tier.as_deref(), sort.as_deref().unwrap_or("size")).map_err(err)
+}
+
+#[tauri::command]
+pub fn dup_group(id: i64, state: State<AppState>) -> CmdResult<dedupe::GroupInfo> {
+    dedupe::get_group(&state.reader.lock().unwrap(), id).map_err(err)
+}
+
+#[tauri::command]
+pub fn dup_merge(group_id: i64, primary_id: i64, state: State<AppState>) -> CmdResult<dedupe::MergeResult> {
+    dedupe::merge_group(&mut state.reader.lock().unwrap(), group_id, primary_id).map_err(err)
+}
+
+#[tauri::command]
+pub fn dup_dismiss(group_id: i64, state: State<AppState>) -> CmdResult<()> {
+    dedupe::dismiss_group(&mut state.reader.lock().unwrap(), group_id).map_err(err)
+}
+
+#[tauri::command]
+pub fn dup_merge_all_exact(state: State<AppState>) -> CmdResult<Vec<i64>> {
+    dedupe::merge_all_exact(&mut state.reader.lock().unwrap()).map_err(err)
+}
+
+#[tauri::command]
+pub fn dup_undo(group_ids: Vec<i64>, state: State<AppState>) -> CmdResult<usize> {
+    let mut conn = state.reader.lock().unwrap();
+    let mut n = 0;
+    for id in group_ids {
+        dedupe::undo_merge(&mut conn, id).map_err(err)?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+fn conn_progress(conn: &Connection, id: i64, done: usize, total: usize) -> rusqlite::Result<usize> {
+    conn.execute("UPDATE jobs SET progress_done = ?1, progress_total = ?2 WHERE id = ?3", rusqlite::params![done as i64, total as i64, id])
 }
 
 #[tauri::command]
