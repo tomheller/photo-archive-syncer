@@ -6,7 +6,11 @@
 </script>
 
 <div class="tile" class:wa class:sel={selected} role="button" tabindex="0" aria-label={tile.vid ? 'Video' : 'Photo'}>
-  <i class="ph" style="background: {tile.bg}"></i>
+  {#if tile.src}
+    <img class="ph" src={tile.src} alt="" loading="lazy" decoding="async" style="object-fit:cover;width:100%;height:100%" />
+  {:else}
+    <i class="ph" style="background: {tile.bg}"></i>
+  {/if}
   <span class="tl"></span>
   <span class="tr"><Icon name="heart" /></span>
   <div class="bl">

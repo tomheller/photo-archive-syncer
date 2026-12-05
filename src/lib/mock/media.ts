@@ -1,5 +1,5 @@
 // Placeholder media so the UI can be built before the Rust ingest exists (M1/M2).
-export type MockTile = { id: number; bg: string; fav: boolean; wa: boolean; vid: boolean; dur: string };
+export type MockTile = { id: number; bg?: string; src?: string; fav: boolean; wa: boolean; vid: boolean; dur: string };
 export type MockSection = { key: string; label: string; count: string; tiles: MockTile[] };
 
 function rng(seed: number) {

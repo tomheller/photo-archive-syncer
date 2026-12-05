@@ -1,0 +1,28 @@
+<script lang="ts">
+  import { jobs } from '#lib/jobs.svelte';
+  const j = $derived(jobs.current);
+  const n = (v: number) => v.toLocaleString('en');
+</script>
+
+{#if j || jobs.error}
+  <div class="tray open" role="status" style="width:340px">
+    {#if jobs.error}
+      <div class="fx jb ai"><span class="err-t">Import failed</span><button class="btn ghost sm" onclick={() => jobs.dismiss()}>Dismiss</button></div>
+      <div class="dim t12">{jobs.error}</div>
+    {:else if j?.state === 'running'}
+      <div class="fx jb ai"><span class="fx ai g8"><span class="spin"></span>Importing {n(j.done)} of {n(j.total)}</span><button class="btn ghost sm" onclick={() => jobs.cancel()}>Cancel</button></div>
+      <div class="prog"><i style="width:{j.total ? (j.done / j.total) * 100 : 0}%"></i></div>
+    {:else if j}
+      {@const s = j.summary}
+      <div class="fx jb ai">
+        <span class={j.state === 'failed' ? 'err-t' : 'b'}>{j.state === 'done' ? 'Import finished' : j.state === 'cancelled' ? 'Import stopped' : 'Import failed'}</span>
+        <button class="btn ghost sm" onclick={() => jobs.dismiss()}>Dismiss</button>
+      </div>
+      {#if s}
+        <div class="dim t12">{n(s.newAssets)} new · {n(s.alreadyInLibrary)} already in library{#if s.skippedUnchanged} · {n(s.skippedUnchanged)} unchanged{/if}{#if s.failed} · {n(s.failed)} couldn't be read{/if}</div>
+      {:else if j.error}
+        <div class="dim t12">{j.error}</div>
+      {/if}
+    {/if}
+  </div>
+{/if}
