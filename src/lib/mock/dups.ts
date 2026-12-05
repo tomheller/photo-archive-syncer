@@ -1,6 +1,7 @@
 // Fake duplicate groups for the browser build, with the same rules as the Rust side (merge/undo/dismiss).
 import type { DupGroup, DupMember, DupOverview, Tier } from '#lib/api';
-import { mockItem } from '#lib/mock/library';
+import { mockItem, mockSetTrashed } from '#lib/mock/library';
+import { stacks, touch } from '#lib/mock/links';
 
 const SOURCES = ['Import · Holiday 2024', 'Alex\'s Pixel 8', 'WhatsApp — Family', 'WhatsApp — Climbing crew', 'Google Photos', 'Import · Camera roll'];
 const h = (n: number) => { let x = (n + 1) * 2654435761 >>> 0; x ^= x >>> 15; x = Math.imul(x, 2246822519) >>> 0; return (x ^ (x >>> 13)) >>> 0; };
@@ -14,9 +15,9 @@ const recs: Rec[] = Array.from({ length: 37 }, (_, k) => {
   const members: DupMember[] = Array.from({ length: copies }, (_, m) => {
     const scale = m === 0 ? 1 : tier === 'exact' ? 1 : [0.4, 0.5, 0.75][h(k + m) % 3];
     const w = Math.round(full * scale);
-    const it = mockItem(base + (tier === 'similar' ? m : 0));
+    const it = mockItem(base + (tier === 'exact' ? 0 : m));
     return {
-      assetId: base * 10 + m, width: w, height: Math.round(w * 0.75), sizeBytes: Math.round(w * w * 0.75 * (tier === 'exact' ? 0.22 : 0.2) * (m === 0 ? 1 : 0.9)),
+      assetId: base + m + 1, width: w, height: Math.round(w * 0.75), sizeBytes: Math.round(w * w * 0.75 * (tier === 'exact' ? 0.22 : 0.2) * (m === 0 ? 1 : 0.9)),
       isPrimary: m === 0, hasLocation: m === 0 && h(k) % 3 !== 0, favorite: h(k + m) % 9 === 0,
       takenAtUtc: it.takenAtUtc, utcOffsetMin: 0, hasThumb: false, sources: [SOURCES[(k + m * 2) % SOURCES.length]], bg: it.bg
     };
@@ -25,6 +26,8 @@ const recs: Rec[] = Array.from({ length: 37 }, (_, k) => {
   return { g: { id: k + 1, tier, status: 'open', members, reclaimableBytes: lowest, newestTaken: members[0].takenAtUtc,
     reason: members.some((m) => m.hasLocation) ? 'Higher resolution, has location' : tier === 'exact' ? 'Imported first' : 'Higher resolution' } };
 });
+for (const r of recs) stacks.push({ gid: r.g.id, members: r.g.members.map((m) => m.assetId - 1), primary: r.g.members[0].assetId - 1, open: true });
+const stackOf = (gid: number) => stacks.find((s) => s.gid === gid)!;
 let lastScan = Date.now() / 1000 - 7200;
 
 const open = () => recs.filter((r) => r.g.status === 'open');
@@ -51,16 +54,24 @@ export function mockDupMerge(id: number, primaryId: number) {
   r.g.status = 'merged';
   r.undo = clone(r.g.members);
   r.g.members.forEach((m) => (m.isPrimary = m.assetId === primaryId));
+  // like the real merge: the other copies go to the trash, and the pile dissolves
+  mockSetTrashed(others.map((m) => m.assetId), true);
+  Object.assign(stackOf(id), { open: false, primary: primaryId - 1 });
+  touch();
   return { groupId: id, copiesTrashed: others.length, bytesReclaimable: others.reduce((n, m) => n + m.sizeBytes, 0) };
 }
-export function mockDupDismiss(id: number) { const r = recs.find((r) => r.g.id === id); if (r) r.g.status = 'dismissed'; }
+export function mockDupDismiss(id: number) { const r = recs.find((r) => r.g.id === id); if (r) { r.g.status = 'dismissed'; stackOf(id).open = false; touch(); } }
 export function mockDupMergeAllExact(): number[] {
   const ids: number[] = [];
   for (const r of open().filter((r) => r.g.tier === 'exact')) { mockDupMerge(r.g.id, r.g.members.find((m) => m.isPrimary)!.assetId); ids.push(r.g.id); }
   return ids;
 }
 export function mockDupUndo(ids: number[]) {
-  for (const id of ids) { const r = recs.find((r) => r.g.id === id); if (r?.undo) { r.g.members = r.undo; r.g.status = 'open'; r.undo = undefined; } }
+  for (const id of ids) { const r = recs.find((r) => r.g.id === id); if (r?.undo) {
+      mockSetTrashed(r.g.members.filter((m) => !m.isPrimary).map((m) => m.assetId), false);
+      r.g.members = r.undo; r.g.status = 'open'; r.undo = undefined;
+      Object.assign(stackOf(id), { open: true, primary: r.g.members.find((m) => m.isPrimary)!.assetId - 1 }); touch();
+    } }
   return ids.length;
 }
 export const mockDupRescan = () => { lastScan = Date.now() / 1000; };

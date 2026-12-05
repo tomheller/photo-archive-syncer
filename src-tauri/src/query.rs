@@ -17,6 +17,8 @@ pub struct Filter {
     /// Hide anything that was seen in a chat (WhatsApp). Chat attribution arrives with M7; until then this matches nothing.
     pub hide_whatsapp: bool,
     pub source_id: Option<i64>,
+    /// Collapse each open duplicate group into one entry (its recommended copy) and report the stack size.
+    pub stack_duplicates: bool,
 }
 
 impl Filter {
@@ -35,6 +37,15 @@ impl Filter {
         }
         if self.hide_whatsapp {
             sql.push_str(" AND NOT EXISTS (SELECT 1 FROM occurrences o WHERE o.asset_id = assets.id AND o.chat_id IS NOT NULL)");
+        }
+        if self.stack_duplicates && !self.trashed {
+            // Hide the other copies, but only while the recommended copy is still around to stand in for them.
+            sql.push_str(
+                " AND NOT EXISTS (SELECT 1 FROM dup_members m JOIN dup_groups g ON g.id = m.group_id
+                   WHERE m.asset_id = assets.id AND m.is_primary = 0 AND g.status = 'open'
+                     AND EXISTS (SELECT 1 FROM dup_members p JOIN assets pa ON pa.id = p.asset_id
+                                 WHERE p.group_id = g.id AND p.is_primary = 1 AND pa.trashed_at IS NULL))",
+            );
         }
         if let Some(src) = self.source_id {
             sql.push_str(" AND EXISTS (SELECT 1 FROM occurrences o WHERE o.asset_id = assets.id AND o.source_id = ?)");
@@ -91,14 +102,27 @@ pub struct Item {
     pub duration_ms: Option<i64>,
     pub taken_at_utc: i64,
     pub utc_offset_min: i64,
+    /// Set on the entry that stands for an open duplicate group (when stacking is on).
+    pub stack_id: Option<i64>,
+    /// Live copies in that group, including this one.
+    pub stack_count: i64,
 }
 
 pub fn get_items(conn: &Connection, offset: i64, limit: i64, f: &Filter) -> Result<Vec<Item>> {
     let (wh, mut args) = f.where_clause();
     args.push(Value::Integer(limit.clamp(0, 5000)));
     args.push(Value::Integer(offset.max(0)));
+    let stack_cols = if f.stack_duplicates && !f.trashed {
+        "(SELECT g.id FROM dup_members m JOIN dup_groups g ON g.id = m.group_id
+           WHERE m.asset_id = assets.id AND m.is_primary = 1 AND g.status = 'open'),
+         (SELECT count(*) FROM dup_members m JOIN dup_groups g ON g.id = m.group_id
+            JOIN dup_members m2 ON m2.group_id = g.id JOIN assets a2 ON a2.id = m2.asset_id AND a2.trashed_at IS NULL
+           WHERE m.asset_id = assets.id AND m.is_primary = 1 AND g.status = 'open')"
+    } else {
+        "NULL, 0"
+    };
     let sql = format!(
-        "SELECT id, kind, is_favorite, has_thumb, width, height, duration_ms, taken_at_utc, utc_offset_min
+        "SELECT id, kind, is_favorite, has_thumb, width, height, duration_ms, taken_at_utc, utc_offset_min, {stack_cols}
          FROM assets WHERE {wh} ORDER BY taken_at_utc DESC, id DESC LIMIT ? OFFSET ?"
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -113,6 +137,8 @@ pub fn get_items(conn: &Connection, offset: i64, limit: i64, f: &Filter) -> Resu
             duration_ms: r.get(6)?,
             taken_at_utc: r.get(7)?,
             utc_offset_min: r.get(8)?,
+            stack_id: r.get(9)?,
+            stack_count: r.get(10)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -485,5 +511,45 @@ mod tests {
         assert_eq!(get_items(&conn, 0, 10, &both).unwrap().iter().map(|i| i.id).collect::<Vec<_>>(), [1]);
         let srcs = list_sources(&conn).unwrap();
         assert_eq!(srcs.iter().map(|s| s.items).collect::<Vec<_>>(), [1, 1]);
+    }
+
+    #[test]
+    fn open_duplicate_groups_collapse_into_one_stack() {
+        let conn = db::open_in_memory().unwrap();
+        seed(&conn); // assets 1..=4, newest first: 1, 2, 3(older), 4
+        conn.execute("INSERT INTO dup_groups (id, tier, status, created_at) VALUES (1,'very','open',0)", []).unwrap();
+        // asset 4 is the recommended copy, 3 and 1 are the other copies
+        conn.execute("INSERT INTO dup_members (group_id, asset_id, is_primary) VALUES (1,4,1),(1,3,0),(1,1,0)", []).unwrap();
+        let plain = Filter::default();
+        let stacked = Filter { stack_duplicates: true, ..Default::default() };
+
+        assert_eq!(get_items(&conn, 0, 10, &plain).unwrap().len(), 4, "without stacking nothing is hidden");
+        assert!(get_items(&conn, 0, 10, &plain).unwrap().iter().all(|i| i.stack_id.is_none()));
+
+        let items = get_items(&conn, 0, 10, &stacked).unwrap();
+        assert_eq!(items.iter().map(|i| i.id).collect::<Vec<_>>(), [2, 4], "copies 1 and 3 fold into the stack at 4");
+        let top = items.iter().find(|i| i.id == 4).unwrap();
+        assert_eq!((top.stack_id, top.stack_count), (Some(1), 3));
+        assert!(items.iter().find(|i| i.id == 2).unwrap().stack_id.is_none());
+        // sections count what the grid shows, so scrolling positions line up
+        let total: i64 = get_sections(&conn, "year", &stacked).unwrap().iter().map(|s| s.photos + s.videos).sum();
+        assert_eq!(total, 2);
+
+        // trashing one copy shrinks the stack; trashing the stand-in dissolves it
+        conn.execute("UPDATE assets SET trashed_at = 1 WHERE id = 3", []).unwrap();
+        let items = get_items(&conn, 0, 10, &stacked).unwrap();
+        assert_eq!(items.iter().find(|i| i.id == 4).unwrap().stack_count, 2);
+        conn.execute("UPDATE assets SET trashed_at = 1 WHERE id = 4", []).unwrap();
+        assert_eq!(get_items(&conn, 0, 10, &stacked).unwrap().iter().map(|i| i.id).collect::<Vec<_>>(), [1, 2]);
+        conn.execute("UPDATE assets SET trashed_at = NULL", []).unwrap();
+
+        // once resolved, the copies are ordinary tiles again
+        conn.execute("UPDATE dup_groups SET status = 'dismissed' WHERE id = 1", []).unwrap();
+        assert_eq!(get_items(&conn, 0, 10, &stacked).unwrap().len(), 4);
+        // and the trash never stacks
+        conn.execute("UPDATE dup_groups SET status = 'open' WHERE id = 1", []).unwrap();
+        conn.execute("UPDATE assets SET trashed_at = 1", []).unwrap();
+        let trash = Filter { trashed: true, stack_duplicates: true, ..Default::default() };
+        assert_eq!(get_items(&conn, 0, 10, &trash).unwrap().len(), 4);
     }
 }

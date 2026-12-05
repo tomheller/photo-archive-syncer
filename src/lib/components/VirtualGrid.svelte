@@ -17,10 +17,11 @@
     onopen: (index: number) => void;
     ontoggle: (id: number) => void;
     onfavorite: (id: number, value: boolean) => void;
+    onstack?: (groupId: number) => void;
     onescape?: () => void;
     ondelete?: () => void;
   };
-  let { zoom, cols, selected, focusIndex = $bindable(0), showWa = true, selectMode = false, onopen, ontoggle, onfavorite, onescape, ondelete }: Props = $props();
+  let { zoom, cols, selected, focusIndex = $bindable(0), showWa = true, selectMode = false, onopen, ontoggle, onfavorite, onstack, onescape, ondelete }: Props = $props();
 
   const SIDE_L = 20, SIDE_R = 52; // left gutter; right gutter holds the scrubber
   let scroller: HTMLDivElement;
@@ -114,6 +115,7 @@
     if (e.key === 'Enter' && it) { e.preventDefault(); onopen(focusIndex); }
     else if (e.key === ' ' && it) { e.preventDefault(); ontoggle(it.id); }
     else if ((e.key === 'f' || e.key === 'F') && it) { e.preventDefault(); onfavorite(it.id, !it.favorite); }
+    else if ((e.key === 's' || e.key === 'S') && it?.stackId != null) { e.preventDefault(); onstack?.(it.stackId); }
     else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); ondelete?.(); }
     else if (e.key === 'Escape') onescape?.();
   }
@@ -128,6 +130,7 @@
     focusIndex = index;
     const act = (e.target as HTMLElement).closest<HTMLElement>('[data-act]')?.dataset.act;
     if (act === 'favorite') onfavorite(it.id, !it.favorite);
+    else if (act === 'stack' && it.stackId != null) onstack?.(it.stackId);
     else if (act === 'select' || e.ctrlKey || e.metaKey || selectMode || selected.size > 0) ontoggle(it.id);
     else onopen(index);
   }
@@ -179,5 +182,6 @@
   .vg :global(.sec.pin) { position: absolute; top: 0; z-index: 4; pointer-events: none; }
   .vg :global(.sec.pin) { will-change: transform; }
   .vg :global(.tile.sel .ph) { filter: brightness(.75); }
+  /* S opens the pile's review (see onkeydown) */
   .vgs:focus-visible { outline: none; }
 </style>

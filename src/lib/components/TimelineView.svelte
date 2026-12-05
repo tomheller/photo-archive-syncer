@@ -6,6 +6,7 @@
   import Viewer from './Viewer.svelte';
   import FilterPopover from './FilterPopover.svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
+  import { goto } from '$app/navigation';
   import { ui, type Zoom } from '#lib/ui.svelte';
   import { jobs } from '#lib/jobs.svelte';
   import { library } from '#lib/library.svelte';
@@ -38,6 +39,9 @@
     trashView
       ? { trashed: true, kind: ui.filter.kind }
       : {
+          // Possible duplicates fold into one stack, but only in the plain library: with a filter on,
+          // a hidden copy might be the one that matched.
+          stackDuplicates: (mode === 'library' && ui.activeFilters === 0) || undefined,
           kind: ui.filter.kind,
           favoritesOnly: mode === 'favorites' || ui.filter.favoritesOnly || undefined,
           hasLocation: ui.filter.hasLocation || undefined,
@@ -202,6 +206,7 @@
       onopen={(i) => { focusIndex = i; viewerIndex = i; }}
       ontoggle={toggle}
       onfavorite={favorite}
+      onstack={(gid) => goto(`/duplicates/${gid}`)}
       onescape={() => { selected.clear(); ui.selectMode = false; }}
       ondelete={onDeleteKey}
     />

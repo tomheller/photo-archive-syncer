@@ -69,6 +69,14 @@
     <button class="btn ghost icon" class:on={infoOpen} onclick={() => (infoOpen = !infoOpen)} aria-label="Info" aria-pressed={infoOpen} title="Info (I)"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" /><path d="M12 11v5M12 8h.01" /></svg></button>
   </header>
 
+  {#if item?.stackId != null && (item.stackCount ?? 0) >= 2}
+    <a class="dupbar" href="/duplicates/{item.stackId}" onclick={onclose}>
+      <Icon name="copy" />
+      <span><b>Possible duplicate</b> · {item.stackCount} similar copies are stacked here.</span>
+      <span class="go">Review copies</span>
+    </a>
+  {/if}
+
   <div class="stage" class:withinfo={infoOpen}>
     <button class="nav l" onclick={() => go(-1)} disabled={index <= 0} aria-label="Previous"><svg class="i l" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg></button>
     {#if !item}
@@ -111,6 +119,10 @@
   .vbar { position: absolute; top: 0; left: 0; right: 0; z-index: 3; display: flex; align-items: center; gap: 8px; padding: 10px 16px; background: linear-gradient(rgba(10,10,10,.8), transparent); transition: opacity var(--ease-panel, 200ms); }
   .viewer.hide .vbar, .viewer.hide .nav { opacity: 0; pointer-events: none; }
   .viewer.hide { cursor: none; }
+  .dupbar { position: absolute; top: 56px; left: 50%; transform: translateX(-50%); z-index: 3; display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-radius: 999px; background: rgba(30,30,32,.92); border: 1px solid #2c2c2f; color: #ecebe8; font-size: 12px; text-decoration: none; transition: opacity var(--ease-panel, 200ms); }
+  .dupbar .go { color: var(--accent); font-weight: 600; }
+  .dupbar:hover .go { text-decoration: underline; }
+  .viewer.hide .dupbar { opacity: 0; pointer-events: none; }
   .stage { flex: 1; min-height: 0; display: grid; place-items: center; position: relative; transition: margin-right var(--ease-panel, 200ms); }
   .stage.withinfo { margin-right: 320px; }
   .stage img, .stage video, .mockimg { max-width: 100%; max-height: 100%; object-fit: contain; }

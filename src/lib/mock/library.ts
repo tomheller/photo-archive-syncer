@@ -1,5 +1,6 @@
 // Deterministic fake library for the browser (npm run dev) so the grid can be built and benchmarked at 50k items.
 import type { Item, Section, Granularity, Filter } from '#lib/api';
+import { stacks, links } from '#lib/mock/links';
 
 const N = 50_000;
 const hash = (i: number) => { let h = (i + 1) * 2654435761 >>> 0; h ^= h >>> 15; h = Math.imul(h, 2246822519) >>> 0; return (h ^ (h >>> 13)) >>> 0; };
@@ -30,10 +31,14 @@ function isVideo(i: number) { return hash(i) % 17 === 0; }
 
 /** Mock indexes matching the filter, newest first (= ascending index, the list is generated newest-first). */
 function matching(f: Filter): number[] {
-  const key = JSON.stringify([f, favs.size, trashed.size]);
+  const key = JSON.stringify([f, favs.size, trashed.size, links.version]);
   if (key === orderKey) return order;
+  // Other copies of an open duplicate group fold into the stack, while its recommended copy is still around.
+  const folded = new Set<number>();
+  if (f.stackDuplicates && !f.trashed) for (const st of stacks) if (st.open && !trashed.has(st.primary)) for (const m of st.members) if (m !== st.primary) folded.add(m);
   const out: number[] = [];
   for (let i = 0; i < N; i++) {
+    if (folded.has(i)) continue;
     if (!!f.trashed !== trashed.has(i)) continue;
     if (f.favoritesOnly && !favs.has(i)) continue;
     if (f.kind && (f.kind === 'video') !== isVideo(i)) continue;
@@ -74,7 +79,13 @@ export function mockItem(i: number): Item {
 }
 
 export function mockItems(offset: number, limit: number, f: Filter = {}): Item[] {
-  return matching(f).slice(offset, offset + limit).map(mockItem);
+  return matching(f).slice(offset, offset + limit).map((i) => {
+    const it = mockItem(i);
+    const st = f.stackDuplicates && !f.trashed ? stacks.find((s) => s.open && s.primary === i) : undefined;
+    const live = st ? st.members.filter((m) => !trashed.has(m)).length : 0;
+    if (st && live >= 2) { it.stackId = st.gid; it.stackCount = live; }
+    return it;
+  });
 }
 
 export const mockCount = (f: Filter = {}) => matching(f).length;

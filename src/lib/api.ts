@@ -8,7 +8,7 @@ export const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in
 export type Granularity = 'year' | 'month' | 'day';
 export type Filter = {
   favoritesOnly?: boolean; kind?: 'photo' | 'video'; hasLocation?: boolean;
-  trashed?: boolean; hideWhatsapp?: boolean; sourceId?: number;
+  trashed?: boolean; hideWhatsapp?: boolean; sourceId?: number; stackDuplicates?: boolean;
 };
 export type SourceInfo = { id: number; kind: string; name: string; items: number };
 export type TrashStats = { count: number; bytes: number };
@@ -16,6 +16,8 @@ export type Section = { key: string; photos: number; videos: number; offsetIndex
 export type Item = {
   id: number; kind: 'photo' | 'video'; favorite: boolean; hasThumb: boolean;
   width: number | null; height: number | null; durationMs: number | null; takenAtUtc: number; utcOffsetMin: number;
+  /** Open duplicate group this entry stands for, and how many live copies it holds (stack of 2+). */
+  stackId?: number | null; stackCount?: number;
   /** Browser-only placeholder fill (mock data). */
   bg?: string;
 };
