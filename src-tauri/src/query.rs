@@ -19,6 +19,10 @@ pub struct Filter {
     pub source_id: Option<i64>,
     /// Collapse each open duplicate group into one entry (its recommended copy) and report the stack size.
     pub stack_duplicates: bool,
+    /// Only this trip's items.
+    pub trip_id: Option<i64>,
+    /// With `trip_id`: leave out items attached by date alone (no GPS of their own).
+    pub hide_inferred: bool,
 }
 
 impl Filter {
@@ -46,6 +50,10 @@ impl Filter {
                      AND EXISTS (SELECT 1 FROM dup_members p JOIN assets pa ON pa.id = p.asset_id
                                  WHERE p.group_id = g.id AND p.is_primary = 1 AND pa.trashed_at IS NULL))",
             );
+        }
+        if let Some(trip) = self.trip_id {
+            let inferred = if self.hide_inferred { " AND ta.inferred = 0" } else { "" };
+            sql.push_str(&format!(" AND EXISTS (SELECT 1 FROM trip_assets ta WHERE ta.asset_id = assets.id AND ta.trip_id = {trip}{inferred})"));
         }
         if let Some(src) = self.source_id {
             sql.push_str(" AND EXISTS (SELECT 1 FROM occurrences o WHERE o.asset_id = assets.id AND o.source_id = ?)");
@@ -106,6 +114,8 @@ pub struct Item {
     pub stack_id: Option<i64>,
     /// Live copies in that group, including this one.
     pub stack_count: i64,
+    /// In a trip view: attached by date, without a location of its own.
+    pub inferred: bool,
 }
 
 pub fn get_items(conn: &Connection, offset: i64, limit: i64, f: &Filter) -> Result<Vec<Item>> {
@@ -121,8 +131,12 @@ pub fn get_items(conn: &Connection, offset: i64, limit: i64, f: &Filter) -> Resu
     } else {
         "NULL, 0"
     };
+    let inferred_col = match f.trip_id {
+        Some(t) => format!("coalesce((SELECT ta.inferred FROM trip_assets ta WHERE ta.asset_id = assets.id AND ta.trip_id = {t}), 0)"),
+        None => "0".to_string(),
+    };
     let sql = format!(
-        "SELECT id, kind, is_favorite, has_thumb, width, height, duration_ms, taken_at_utc, utc_offset_min, {stack_cols}
+        "SELECT id, kind, is_favorite, has_thumb, width, height, duration_ms, taken_at_utc, utc_offset_min, {stack_cols}, {inferred_col}
          FROM assets WHERE {wh} ORDER BY taken_at_utc DESC, id DESC LIMIT ? OFFSET ?"
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -139,6 +153,7 @@ pub fn get_items(conn: &Connection, offset: i64, limit: i64, f: &Filter) -> Resu
             utc_offset_min: r.get(8)?,
             stack_id: r.get(9)?,
             stack_count: r.get(10)?,
+            inferred: r.get::<_, i64>(11)? != 0,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -176,6 +191,14 @@ pub struct Detail {
     pub camera_model: Option<String>,
     pub favorite: bool,
     pub occurrences: Vec<Occurrence>,
+    pub trip: Option<TripRef>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TripRef {
+    pub id: i64,
+    pub name: String,
 }
 
 pub fn get_detail(conn: &Connection, id: i64) -> Result<Detail> {
@@ -188,7 +211,7 @@ pub fn get_detail(conn: &Connection, id: i64) -> Result<Detail> {
                 id: r.get(0)?, kind: r.get(1)?, path: r.get(2)?, size_bytes: r.get(3)?, width: r.get(4)?, height: r.get(5)?,
                 duration_ms: r.get(6)?, taken_at_utc: r.get(7)?, utc_offset_min: r.get(8)?, taken_at_source: r.get(9)?,
                 lat: r.get(10)?, lon: r.get(11)?, camera_make: r.get(12)?, camera_model: r.get(13)?,
-                favorite: r.get::<_, i64>(14)? != 0, occurrences: vec![],
+                favorite: r.get::<_, i64>(14)? != 0, occurrences: vec![], trip: None,
             })
         },
     )?;
@@ -199,6 +222,7 @@ pub fn get_detail(conn: &Connection, id: i64) -> Result<Detail> {
     d.occurrences = stmt
         .query_map([id], |r| Ok(Occurrence { source_kind: r.get(0)?, source_name: r.get(1)?, source_path: r.get(2)? }))?
         .collect::<rusqlite::Result<_>>()?;
+    d.trip = crate::geo::trip_of(conn, id)?.map(|(id, name)| TripRef { id, name });
     Ok(d)
 }
 

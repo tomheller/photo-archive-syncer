@@ -4,7 +4,7 @@ use anyhow::Result;
 use rusqlite::Connection;
 use std::path::Path;
 
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql"), include_str!("../migrations/0002_dedupe.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql"), include_str!("../migrations/0002_dedupe.sql"), include_str!("../migrations/0003_trips.sql")];
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;

@@ -1,6 +1,6 @@
 //! Tauri commands, app state, job bookkeeping and the `thumb://` protocol.
 
-use crate::{db, dedupe, ingest, query, thumbs};
+use crate::{db, dedupe, geo, ingest, query, thumbs};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -210,9 +210,92 @@ pub fn import_folder(path: String, app: AppHandle, state: State<AppState>) -> Cm
     let work: Work = Box::new(move |conn, library, cancel, progress| {
         let s = ingest::import_folder(conn, library, &folder, cancel, &mut |p| progress(p.done, p.total))?;
         let cancelled = s.cancelled;
-        Ok((serde_json::to_value(&s)?, cancelled))
+        let mut v = serde_json::to_value(&s)?;
+        // New photos may extend or create trips; cheap enough to do right here. A failure must not fail the import.
+        if !cancelled {
+            if let Ok(t) = geo::detect(conn) {
+                v["trips"] = serde_json::to_value(&t)?;
+            }
+        }
+        Ok((v, cancelled))
     });
     start_job(app, &state, "import_folder", serde_json::json!({ "path": path }), true, work)
+}
+
+#[tauri::command]
+pub fn trips_list(state: State<AppState>) -> CmdResult<geo::TripsOverview> {
+    geo::list_trips(&state.reader.lock().unwrap()).map_err(err)
+}
+
+#[tauri::command]
+pub fn trip_get(id: i64, state: State<AppState>) -> CmdResult<geo::TripDetail> {
+    geo::get_trip(&state.reader.lock().unwrap(), id).map_err(err)
+}
+
+#[tauri::command]
+pub fn trips_detect(state: State<AppState>) -> CmdResult<geo::DetectSummary> {
+    if state.running.lock().unwrap().is_some() {
+        return Err("Wait for the running job to finish first.".into());
+    }
+    geo::detect(&mut state.reader.lock().unwrap()).map_err(err)
+}
+
+#[tauri::command]
+pub fn trips_mark_reviewed(state: State<AppState>) -> CmdResult<()> {
+    geo::mark_reviewed(&state.reader.lock().unwrap()).map_err(err)
+}
+
+#[tauri::command]
+pub fn trip_rename(id: i64, name: String, state: State<AppState>) -> CmdResult<()> {
+    geo::rename(&state.reader.lock().unwrap(), id, &name).map_err(err)
+}
+
+#[tauri::command]
+pub fn trip_set_cover(id: i64, asset_id: i64, state: State<AppState>) -> CmdResult<()> {
+    geo::set_cover(&state.reader.lock().unwrap(), id, asset_id).map_err(err)
+}
+
+#[tauri::command]
+pub fn trip_set_locked(id: i64, locked: bool, state: State<AppState>) -> CmdResult<()> {
+    geo::set_locked(&state.reader.lock().unwrap(), id, locked).map_err(err)
+}
+
+#[tauri::command]
+pub fn trip_remove_items(id: i64, asset_ids: Vec<i64>, state: State<AppState>) -> CmdResult<()> {
+    geo::remove_items(&mut state.reader.lock().unwrap(), id, &asset_ids).map_err(err)
+}
+
+#[tauri::command]
+pub fn trip_add_items(id: i64, asset_ids: Vec<i64>, state: State<AppState>) -> CmdResult<()> {
+    geo::add_items(&mut state.reader.lock().unwrap(), id, &asset_ids).map_err(err)
+}
+
+#[tauri::command]
+pub fn trips_merge(ids: Vec<i64>, state: State<AppState>) -> CmdResult<i64> {
+    geo::merge(&mut state.reader.lock().unwrap(), &ids).map_err(err)
+}
+
+#[tauri::command]
+pub fn trip_split(id: i64, day: String, state: State<AppState>) -> CmdResult<i64> {
+    geo::split(&mut state.reader.lock().unwrap(), id, &day).map_err(err)
+}
+
+#[tauri::command]
+pub fn trip_delete(id: i64, state: State<AppState>) -> CmdResult<()> {
+    geo::delete(&mut state.reader.lock().unwrap(), id).map_err(err)
+}
+
+#[tauri::command]
+pub fn trips_get_settings(state: State<AppState>) -> CmdResult<geo::TripSettings> {
+    Ok(geo::get_settings(&state.reader.lock().unwrap()))
+}
+
+#[tauri::command]
+pub fn trips_set_settings(settings: geo::TripSettings, state: State<AppState>) -> CmdResult<geo::DetectSummary> {
+    if state.running.lock().unwrap().is_some() {
+        return Err("Wait for the running job to finish first.".into());
+    }
+    geo::set_settings(&mut state.reader.lock().unwrap(), &settings).map_err(err)
 }
 
 #[tauri::command]

@@ -2,6 +2,7 @@ mod commands;
 mod dates;
 mod db;
 mod dedupe;
+mod geo;
 mod ingest;
 mod meta;
 mod query;
@@ -49,6 +50,20 @@ pub fn run() {
             commands::dup_dismiss,
             commands::dup_merge_all_exact,
             commands::dup_undo,
+            commands::trips_list,
+            commands::trip_get,
+            commands::trips_detect,
+            commands::trips_mark_reviewed,
+            commands::trip_rename,
+            commands::trip_set_cover,
+            commands::trip_set_locked,
+            commands::trip_remove_items,
+            commands::trip_add_items,
+            commands::trips_merge,
+            commands::trip_split,
+            commands::trip_delete,
+            commands::trips_get_settings,
+            commands::trips_set_settings,
             commands::import_folder,
             commands::cancel_job,
         ])
