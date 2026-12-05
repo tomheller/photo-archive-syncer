@@ -1,0 +1,404 @@
+//! Folder import: discover → stat-skip → hash → exact-dup check → metadata → date → thumbnails → copy → index.
+//! CPU work runs on rayon in batches; one thread owns the DB and commits a transaction per batch, so an
+//! interrupted import resumes by simply running again (already-committed files are stat-skipped).
+
+use crate::dates::{self, ResolvedDate};
+use crate::meta::{self, Kind, Meta};
+use crate::thumbs;
+use anyhow::{Context, Result};
+use rayon::prelude::*;
+use rusqlite::{params, Connection};
+use serde::Serialize;
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::io::BufReader;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::UNIX_EPOCH;
+use walkdir::WalkDir;
+
+const BATCH: usize = 64;
+
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct Summary {
+    pub discovered: usize,
+    pub skipped_unchanged: usize,
+    pub new_assets: usize,
+    /// Exact copies of something already in the library: recorded as an extra occurrence, no second file.
+    pub already_in_library: usize,
+    pub thumb_failures: usize,
+    pub failed: usize,
+    pub errors: Vec<String>,
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct Progress {
+    pub done: usize,
+    pub total: usize,
+}
+
+struct Entry {
+    path: PathBuf,
+    kind: Kind,
+    size: u64,
+    mtime: i64,
+}
+
+enum Prepared {
+    Dup { entry: Entry, hash: [u8; 32] },
+    New { entry: Entry, hash: [u8; 32], meta: Meta, date: ResolvedDate, has_thumb: bool },
+    Failed { error: String },
+}
+
+pub fn import_folder(
+    conn: &mut Connection,
+    library: &Path,
+    folder: &Path,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(Progress),
+) -> Result<Summary> {
+    let mut summary = Summary::default();
+    let folder = folder.canonicalize().with_context(|| format!("cannot open {}", folder.display()))?;
+    let library = library.canonicalize().unwrap_or_else(|_| library.to_path_buf());
+    fs::create_dir_all(library.join("originals"))?;
+    let staging = library.join(".staging");
+    let _ = fs::remove_dir_all(&staging); // leftovers from an interrupted run
+    fs::create_dir_all(&staging)?;
+
+    let source_id = upsert_source(conn, "folder", &folder.to_string_lossy())?;
+    let all = discover(&folder, &library);
+    summary.discovered = all.len();
+
+    let seen = known_occurrences(conn, source_id)?;
+    let todo: Vec<Entry> = all
+        .into_iter()
+        .filter(|e| !seen.contains(&(e.path.to_string_lossy().into_owned(), e.size as i64, e.mtime)))
+        .collect();
+    summary.skipped_unchanged = summary.discovered - todo.len();
+
+    let known_hashes: HashSet<[u8; 32]> = {
+        let mut stmt = conn.prepare("SELECT content_hash FROM assets")?;
+        let rows = stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
+        rows.filter_map(|r| r.ok()).filter_map(|v| <[u8; 32]>::try_from(v.as_slice()).ok()).collect()
+    };
+
+    let total = todo.len();
+    on_progress(Progress { done: 0, total });
+    let mut done = 0;
+    let mut todo = todo.into_iter().peekable();
+    while todo.peek().is_some() {
+        if cancel.load(Ordering::Relaxed) {
+            summary.cancelled = true;
+            break;
+        }
+        let batch: Vec<Entry> = todo.by_ref().take(BATCH).collect();
+        let n = batch.len();
+        let prepared: Vec<Prepared> = batch.into_par_iter().map(|e| prepare(e, &library, &known_hashes)).collect();
+        commit_batch(conn, &library, source_id, prepared, &mut summary)?;
+        done += n;
+        on_progress(Progress { done, total });
+    }
+    let _ = fs::remove_dir_all(&staging);
+    conn.execute("UPDATE sources SET last_sync_at = ?1 WHERE id = ?2", params![now(), source_id])?;
+    Ok(summary)
+}
+
+fn discover(folder: &Path, library: &Path) -> Vec<Entry> {
+    WalkDir::new(folder)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| {
+            // never re-import our own library, and skip hidden directories (.thumbs, .git, …)
+            let hidden = e.depth() > 0 && e.file_type().is_dir() && e.file_name().to_string_lossy().starts_with('.');
+            !hidden && !e.path().starts_with(library)
+        })
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|e| {
+            let kind = meta::kind_of(e.path())?;
+            let md = e.metadata().ok()?;
+            let mtime = md.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
+            Some(Entry { path: e.into_path(), kind, size: md.len(), mtime })
+        })
+        .collect()
+}
+
+fn prepare(entry: Entry, library: &Path, known: &HashSet<[u8; 32]>) -> Prepared {
+    let hash = match hash_file(&entry.path) {
+        Ok(h) => h,
+        Err(e) => return Prepared::Failed { error: format!("{}: {e:#}", entry.path.display()) },
+    };
+    if known.contains(&hash) {
+        return Prepared::Dup { entry, hash };
+    }
+    let meta = meta::extract(&entry.path, entry.kind);
+    let name = entry.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let date = dates::resolve(meta.exif_stamp, meta.video_stamp, &name, entry.mtime);
+    let hex = hex(&hash);
+    let has_thumb = match entry.kind {
+        Kind::Photo => thumbs::generate_photo(&entry.path, library, &hex, meta.orientation),
+        Kind::Video => thumbs::generate_video(&entry.path, library, &hex),
+    }
+    .is_ok();
+    // Stage a copy named by hash; the writer renames it into place (or deletes it if it turns out to be a dup).
+    let staged = library.join(".staging").join(&hex);
+    if let Err(e) = fs::copy(&entry.path, &staged).and_then(|_| File::open(&staged)?.sync_all()) {
+        let _ = fs::remove_file(&staged);
+        return Prepared::Failed { error: format!("{}: copy failed: {e}", entry.path.display()) };
+    }
+    Prepared::New { entry, hash, meta, date, has_thumb }
+}
+
+fn commit_batch(conn: &mut Connection, library: &Path, source_id: i64, batch: Vec<Prepared>, s: &mut Summary) -> Result<()> {
+    let tx = conn.transaction()?;
+    for p in batch {
+        match p {
+            Prepared::Failed { error } => {
+                s.failed += 1;
+                if s.errors.len() < 50 {
+                    s.errors.push(error);
+                }
+            }
+            Prepared::Dup { entry, hash } => {
+                link_existing(&tx, source_id, &entry, &hash)?;
+                s.already_in_library += 1;
+            }
+            Prepared::New { entry, hash, meta, date, has_thumb } => {
+                let hex = hex(&hash);
+                let staged = library.join(".staging").join(&hex);
+                // A twin earlier in this same batch may have been inserted already.
+                if link_existing(&tx, source_id, &entry, &hash)? {
+                    let _ = fs::remove_file(&staged);
+                    s.already_in_library += 1;
+                    continue;
+                }
+                let rel = place_file(library, &staged, &entry.path, &hex, date)?;
+                tx.execute(
+                    "INSERT INTO assets (kind, path, size_bytes, content_hash, width, height, duration_ms, orientation,
+                        taken_at_utc, utc_offset_min, taken_at_source, lat, lon, geo_source, camera_make, camera_model,
+                        imported_at, has_thumb)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+                    params![
+                        entry.kind.as_str(), rel, entry.size as i64, hash.as_slice(),
+                        meta.width, meta.height, meta.duration_ms, meta.orientation,
+                        date.utc, date.offset_min, date.source.as_str(),
+                        meta.lat, meta.lon, meta.lat.map(|_| "exif"), meta.make, meta.model,
+                        now(), has_thumb as i64
+                    ],
+                )?;
+                let asset_id = tx.last_insert_rowid();
+                insert_occurrence(&tx, asset_id, source_id, &entry)?;
+                s.new_assets += 1;
+                if !has_thumb {
+                    s.thumb_failures += 1;
+                }
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// If an asset with this hash exists, record the occurrence and return true.
+fn link_existing(tx: &rusqlite::Transaction, source_id: i64, entry: &Entry, hash: &[u8; 32]) -> Result<bool> {
+    let id: Option<i64> =
+        tx.query_row("SELECT id FROM assets WHERE content_hash = ?1", [hash.as_slice()], |r| r.get(0)).ok();
+    match id {
+        Some(id) => {
+            insert_occurrence(tx, id, source_id, entry)?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
+fn insert_occurrence(tx: &rusqlite::Transaction, asset_id: i64, source_id: i64, e: &Entry) -> Result<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO occurrences (asset_id, source_id, source_path, source_size, source_mtime, seen_at)
+         VALUES (?1,?2,?3,?4,?5,?6)",
+        params![asset_id, source_id, e.path.to_string_lossy(), e.size as i64, e.mtime, now()],
+    )?;
+    Ok(())
+}
+
+/// Move the staged file to `originals/YYYY/MM/<name>`, appending a short hash on name collisions.
+/// Folder layout carries no grouping meaning (plan §4.4). Returns the path relative to `originals/`.
+fn place_file(library: &Path, staged: &Path, src: &Path, hex: &str, date: ResolvedDate) -> Result<String> {
+    let day = dates::local_day(date.utc, date.offset_min); // YYYY-MM-DD
+    let (year, month) = (&day[0..4], &day[5..7]);
+    let dir = library.join("originals").join(year).join(month);
+    fs::create_dir_all(&dir)?;
+    let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+    let ext = src.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let mut name = format!("{stem}{ext}");
+    if dir.join(&name).exists() {
+        name = format!("{stem}-{}{ext}", &hex[..8]);
+    }
+    let dest = dir.join(&name);
+    fs::rename(staged, &dest).with_context(|| format!("moving into {}", dest.display()))?;
+    Ok(format!("{year}/{month}/{name}"))
+}
+
+fn hash_file(path: &Path) -> Result<[u8; 32]> {
+    let mut h = blake3::Hasher::new();
+    h.update_reader(BufReader::with_capacity(1 << 20, File::open(path)?))?;
+    Ok(*h.finalize().as_bytes())
+}
+
+pub fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+fn upsert_source(conn: &Connection, kind: &str, name: &str) -> Result<i64> {
+    conn.execute("INSERT OR IGNORE INTO sources (kind, name) VALUES (?1, ?2)", [kind, name])?;
+    Ok(conn.query_row("SELECT id FROM sources WHERE kind = ?1 AND name = ?2", [kind, name], |r| r.get(0))?)
+}
+
+fn known_occurrences(conn: &Connection, source_id: i64) -> Result<HashSet<(String, i64, i64)>> {
+    let mut stmt = conn.prepare("SELECT source_path, source_size, source_mtime FROM occurrences WHERE source_id = ?1")?;
+    let rows = stmt.query_map([source_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    Ok(rows.filter_map(|r| r.ok()).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db;
+    use image::{ImageBuffer, Rgb};
+    use tempfile::TempDir;
+
+    fn write_jpeg(path: &Path, seed: u8) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let img: ImageBuffer<Rgb<u8>, _> = ImageBuffer::from_fn(64, 48, |x, y| Rgb([seed, (x * 3) as u8, (y * 5) as u8]));
+        img.save(path).unwrap();
+    }
+
+    fn run(conn: &mut Connection, lib: &Path, folder: &Path) -> Summary {
+        import_folder(conn, lib, folder, &AtomicBool::new(false), &mut |_| {}).unwrap()
+    }
+
+    fn count(conn: &Connection, table: &str) -> i64 {
+        conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn imports_copies_thumbs_and_dates() {
+        let (src, lib) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        write_jpeg(&src.path().join("a/IMG_20240131_101500.jpg"), 10);
+        write_jpeg(&src.path().join("b/IMG-20230704-WA0001.jpg"), 99);
+        fs::write(src.path().join("notes.txt"), "ignored").unwrap();
+        let mut conn = db::open_in_memory().unwrap();
+
+        let s = run(&mut conn, lib.path(), src.path());
+        assert_eq!((s.discovered, s.new_assets, s.failed), (2, 2, 0));
+        assert!(lib.path().join("originals/2024/01/IMG_20240131_101500.jpg").exists());
+        assert!(lib.path().join("originals/2023/07/IMG-20230704-WA0001.jpg").exists());
+        let (src_kind, has_thumb): (String, i64) = conn
+            .query_row("SELECT taken_at_source, has_thumb FROM assets WHERE path LIKE '2024/01/%'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((src_kind.as_str(), has_thumb), ("filename", 1));
+        let hash: Vec<u8> = conn.query_row("SELECT content_hash FROM assets LIMIT 1", [], |r| r.get(0)).unwrap();
+        assert!(thumbs::thumb_path(lib.path(), 256, &hex(&hash)).exists());
+        assert!(thumbs::thumb_path(lib.path(), 1024, &hex(&hash)).exists());
+    }
+
+    #[test]
+    fn rescan_is_idempotent_and_skips_unchanged() {
+        let (src, lib) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        for i in 0..5 {
+            write_jpeg(&src.path().join(format!("p{i}.jpg")), i * 20);
+        }
+        let mut conn = db::open_in_memory().unwrap();
+        run(&mut conn, lib.path(), src.path());
+        let before = (count(&conn, "assets"), count(&conn, "occurrences"));
+
+        let s = run(&mut conn, lib.path(), src.path());
+        assert_eq!((s.skipped_unchanged, s.new_assets, s.already_in_library), (5, 0, 0));
+        assert_eq!((count(&conn, "assets"), count(&conn, "occurrences")), before);
+        // adding one file imports only that one
+        write_jpeg(&src.path().join("p5.jpg"), 200);
+        let s = run(&mut conn, lib.path(), src.path());
+        assert_eq!((s.skipped_unchanged, s.new_assets), (5, 1));
+    }
+
+    #[test]
+    fn exact_duplicates_share_one_asset_but_keep_both_occurrences() {
+        let (src, lib) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        write_jpeg(&src.path().join("one.jpg"), 7);
+        fs::copy(src.path().join("one.jpg"), src.path().join("copy-of-one.jpg")).unwrap();
+        let mut conn = db::open_in_memory().unwrap();
+
+        let s = run(&mut conn, lib.path(), src.path());
+        assert_eq!((s.new_assets, s.already_in_library), (1, 1));
+        assert_eq!((count(&conn, "assets"), count(&conn, "occurrences")), (1, 2));
+        let files = WalkDir::new(lib.path().join("originals")).into_iter().filter_map(|e| e.ok()).filter(|e| e.file_type().is_file()).count();
+        assert_eq!(files, 1, "no second file stored");
+        assert_eq!(fs::read_dir(lib.path().join(".staging")).map(|d| d.count()).unwrap_or(0), 0, "staging cleaned up");
+    }
+
+    #[test]
+    fn same_name_different_content_does_not_overwrite() {
+        let (a, b, lib) = (TempDir::new().unwrap(), TempDir::new().unwrap(), TempDir::new().unwrap());
+        write_jpeg(&a.path().join("IMG_20240101_000000.jpg"), 1);
+        write_jpeg(&b.path().join("IMG_20240101_000000.jpg"), 2);
+        let mut conn = db::open_in_memory().unwrap();
+        run(&mut conn, lib.path(), a.path());
+        run(&mut conn, lib.path(), b.path());
+        assert_eq!(count(&conn, "assets"), 2);
+        let n = fs::read_dir(lib.path().join("originals/2024/01")).unwrap().count();
+        assert_eq!(n, 2);
+    }
+
+    #[test]
+    fn library_inside_source_is_not_reimported() {
+        let src = TempDir::new().unwrap();
+        let lib = src.path().join("library");
+        write_jpeg(&src.path().join("x.jpg"), 3);
+        let mut conn = db::open_in_memory().unwrap();
+        run(&mut conn, &lib, src.path());
+        let s = run(&mut conn, &lib, src.path());
+        assert_eq!((s.discovered, s.new_assets), (1, 0));
+        assert_eq!(count(&conn, "assets"), 1);
+    }
+
+    #[test]
+    fn undecodable_image_is_imported_without_thumbnail() {
+        let (src, lib) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        fs::write(src.path().join("broken.jpg"), b"not really a jpeg").unwrap();
+        let mut conn = db::open_in_memory().unwrap();
+        let s = run(&mut conn, lib.path(), src.path());
+        assert_eq!((s.new_assets, s.thumb_failures, s.failed), (1, 1, 0));
+    }
+
+    #[test]
+    fn cancel_stops_between_batches_and_resume_finishes() {
+        let (src, lib) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        for i in 0..(BATCH * 2 + 3) {
+            write_jpeg(&src.path().join(format!("f{i:03}.jpg")), (i % 250) as u8);
+            // make content unique
+            let p = src.path().join(format!("f{i:03}.jpg"));
+            let mut b = fs::read(&p).unwrap();
+            b.extend_from_slice(&(i as u32).to_le_bytes());
+            fs::write(&p, b).unwrap();
+        }
+        let mut conn = db::open_in_memory().unwrap();
+        let cancel = AtomicBool::new(false);
+        let s = import_folder(&mut conn, lib.path(), src.path(), &cancel, &mut |p| {
+            if p.done >= BATCH {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        })
+        .unwrap();
+        assert!(s.cancelled);
+        let partial = count(&conn, "assets");
+        assert!(partial >= BATCH as i64 && partial < (BATCH * 2 + 3) as i64);
+        let s2 = run(&mut conn, lib.path(), src.path());
+        assert_eq!(count(&conn, "assets"), (BATCH * 2 + 3) as i64);
+        assert_eq!(s2.skipped_unchanged as i64, partial);
+    }
+}

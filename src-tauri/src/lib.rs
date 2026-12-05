@@ -1,3 +1,13 @@
+mod commands;
+mod dates;
+mod db;
+mod ingest;
+mod meta;
+mod query;
+mod thumbs;
+
+use tauri::Manager;
+
 #[tauri::command]
 fn app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
@@ -6,7 +16,22 @@ fn app_version() -> String {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![app_version])
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let dir = app.path().app_data_dir()?;
+            app.manage(commands::AppState::new(dir)?);
+            Ok(())
+        })
+        .register_uri_scheme_protocol("thumb", |ctx, req| commands::thumb_response(ctx.app_handle(), req.uri().path()))
+        .invoke_handler(tauri::generate_handler![
+            app_version,
+            commands::library_info,
+            commands::set_library,
+            commands::get_sections,
+            commands::get_items,
+            commands::import_folder,
+            commands::cancel_job,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Photo Archive Syncer");
 }
