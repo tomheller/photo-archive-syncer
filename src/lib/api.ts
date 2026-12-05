@@ -11,6 +11,14 @@ export type Section = { key: string; photos: number; videos: number; offsetIndex
 export type Item = {
   id: number; kind: 'photo' | 'video'; favorite: boolean; hasThumb: boolean;
   width: number | null; height: number | null; durationMs: number | null; takenAtUtc: number; utcOffsetMin: number;
+  /** Browser-only placeholder fill (mock data). */
+  bg?: string;
+};
+export type Detail = {
+  id: number; kind: 'photo' | 'video'; path: string; sizeBytes: number; width: number | null; height: number | null;
+  durationMs: number | null; takenAtUtc: number; utcOffsetMin: number; takenAtSource: string;
+  lat: number | null; lon: number | null; cameraMake: string | null; cameraModel: string | null; favorite: boolean;
+  occurrences: { sourceKind: string; sourceName: string; sourcePath: string }[];
 };
 export type Summary = {
   discovered: number; skippedUnchanged: number; newAssets: number; alreadyInLibrary: number;
@@ -21,12 +29,15 @@ export type JobEvent = {
   done: number; total: number; summary: Summary | null; error: string | null;
 };
 
+export const mediaUrl = (id: number) => `media://localhost/${id}`;
 export const thumbUrl = (id: number, size: 256 | 1024 = 256) => `thumb://localhost/${size}/${id}`;
 
 export const getSections = (granularity: Granularity, filter: Filter = {}) =>
   invoke<Section[]>('get_sections', { granularity, filter });
 export const getItems = (offset: number, limit: number, filter: Filter = {}) =>
   invoke<Item[]>('get_items', { offset, limit, filter });
+export const getDetail = (id: number) => invoke<Detail>('get_item_detail', { id });
+export const setFavorite = (ids: number[], favorite: boolean) => invoke<number>('set_favorite', { ids, favorite });
 export const libraryInfo = () => invoke<{ path: string; items: number }>('library_info');
 export const importFolder = (path: string) => invoke<number>('import_folder', { path });
 export const cancelJob = (id: number) => invoke<boolean>('cancel_job', { id });

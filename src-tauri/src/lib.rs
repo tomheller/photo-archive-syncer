@@ -22,6 +22,10 @@ pub fn run() {
             app.manage(commands::AppState::new(dir)?);
             Ok(())
         })
+        .register_uri_scheme_protocol("media", |ctx, req| {
+            let range = req.headers().get("range").and_then(|v| v.to_str().ok());
+            commands::media_response(ctx.app_handle(), req.uri().path(), range)
+        })
         .register_uri_scheme_protocol("thumb", |ctx, req| commands::thumb_response(ctx.app_handle(), req.uri().path()))
         .invoke_handler(tauri::generate_handler![
             app_version,
@@ -29,6 +33,8 @@ pub fn run() {
             commands::set_library,
             commands::get_sections,
             commands::get_items,
+            commands::get_item_detail,
+            commands::set_favorite,
             commands::import_folder,
             commands::cancel_job,
         ])

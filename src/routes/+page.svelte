@@ -1,10 +1,12 @@
 <script lang="ts">
+  import { SvelteSet } from 'svelte/reactivity';
   import Icon from '#lib/components/Icon.svelte';
-  import Tile from '#lib/components/Tile.svelte';
+  import VirtualGrid from '#lib/components/VirtualGrid.svelte';
+  import Viewer from '#lib/components/Viewer.svelte';
   import { ui, type Zoom } from '#lib/ui.svelte';
   import { jobs } from '#lib/jobs.svelte';
-  import { mockSections, type MockSection } from '#lib/mock/media';
-  import { inTauri, getSections, getItems, libraryInfo, thumbUrl } from '#lib/api';
+  import { library } from '#lib/library.svelte';
+  import { inTauri } from '#lib/api';
 
   const zooms: { id: Zoom; label: string }[] = [
     { id: 'year', label: 'Year' },
@@ -14,95 +16,79 @@
   // Tile size slider (1 large .. 5 small) → columns; denser for Year, larger for Day.
   const base: Record<Zoom, number> = { year: 14, month: 10, day: 6 };
   const cols = $derived(Math.max(3, base[ui.zoom] + (ui.tileSize - 3) * 2));
-
-  let sections = $state<MockSection[]>(inTauri ? [] : mockSections());
-  let total = $state(inTauri ? 0 : 48213);
-  let loading = $state(inTauri);
-
   const n = (v: number) => v.toLocaleString('en');
-  function label(key: string, z: Zoom) {
-    const [y, m = 1, d = 1] = key.split('-').map(Number);
-    const date = new Date(y, m - 1, d);
-    if (z === 'year') return String(y);
-    if (z === 'month') return date.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
-    return date.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
-  }
-  const dur = (ms: number | null) => {
-    const s = Math.round((ms ?? 0) / 1000);
-    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-  };
 
-  // Real data: section summaries + item pages. Not virtualised yet (M2) — fine for first imports, will not scale to 100k.
-  async function load(zoom: Zoom) {
-    loading = true;
-    try {
-      const [secs, info] = await Promise.all([getSections(zoom), libraryInfo()]);
-      total = info.items;
-      const items: Awaited<ReturnType<typeof getItems>> = [];
-      for (let off = 0; off < info.items; off += 2000) items.push(...(await getItems(off, 2000)));
-      sections = secs.map((s) => ({
-        key: s.key,
-        label: label(s.key, zoom),
-        count: `${n(s.photos)} photos${s.videos ? ` · ${n(s.videos)} videos` : ''}`,
-        tiles: items.slice(s.offsetIndex, s.offsetIndex + s.photos + s.videos).map((it) => ({
-          id: it.id,
-          src: it.hasThumb ? thumbUrl(it.id) : undefined,
-          bg: 'var(--surface-3)',
-          fav: it.favorite,
-          wa: false, // chat attribution arrives with M7
-          vid: it.kind === 'video',
-          dur: dur(it.durationMs)
-        }))
-      }));
-    } finally {
-      loading = false;
-    }
-  }
+  const selected = new SvelteSet<number>();
+  let focusIndex = $state(0);
+  let viewerIndex = $state<number | null>(null);
 
-  $effect(() => {
-    if (!inTauri) return;
-    void jobs.revision; // refetch when an import finishes
-    void load(ui.zoom);
-  });
-  // also refresh while an import is running, but at a calm pace
+  $effect(() => { void library.loadSections(ui.zoom); });
+  // An import finished: everything may have changed. While one runs, refresh calmly.
+  $effect(() => { void jobs.revision; if (jobs.revision) { library.invalidate(); void library.loadSections(ui.zoom); } });
   $effect(() => {
     if (!inTauri || jobs.current?.state !== 'running') return;
-    const t = setInterval(() => void load(ui.zoom), 3000);
+    const t = setInterval(() => void library.loadSections(ui.zoom), 3000);
     return () => clearInterval(t);
   });
+
+  const toggle = (id: number) => (selected.has(id) ? selected.delete(id) : selected.add(id));
+  const favorite = (id: number, value: boolean) => library.favorite(selected.has(id) ? [...selected] : [id], value);
+  function favoriteSelection() {
+    const ids = [...selected];
+    // If everything selected is already a favorite, this un-favorites; otherwise it favorites all.
+    void library.favorite(ids, !ids.every((id) => library.isFavorite(id)));
+  }
 </script>
 
-<header class="top">
-  <div class="ttl"><h1 class="h20">Library</h1><span class="dim t12">{n(total)} items</span></div>
-  <div class="grow"></div>
-  {#if inTauri}<button class="btn" onclick={() => jobs.importFolder()} disabled={jobs.current?.state === 'running'}>Import folder…</button>{/if}
-  <div class="seg" role="group" aria-label="Zoom level">
-    {#each zooms as z (z.id)}
-      <button class:on={ui.zoom === z.id} aria-pressed={ui.zoom === z.id} onclick={() => (ui.zoom = z.id)}>{z.label}</button>
-    {/each}
-  </div>
-  <button class="btn icon" class:on={!ui.showWhatsApp} aria-label="Filter" title="Filter" onclick={() => (ui.showWhatsApp = !ui.showWhatsApp)}><Icon name="filter" /></button>
-  <label class="fx ai g8 dim" title="Tile size"><Icon name="grid" /><input class="rng" type="range" min="1" max="5" bind:value={ui.tileSize} style="width:84px" aria-label="Tile size" /></label>
-  <button class="btn icon" aria-label="Select items" title="Select"><Icon name="select" /></button>
-  <button class="btn icon" aria-label={ui.theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'} onclick={() => ui.toggleTheme()}><Icon name={ui.theme === 'dark' ? 'sun' : 'moon'} /></button>
-</header>
+<svelte:window onkeydown={(e) => { if (e.key === 'Escape' && viewerIndex === null && selected.size) selected.clear(); }} />
+
+{#if selected.size > 0}
+  <header class="top sel">
+    <button class="btn ghost icon" onclick={() => selected.clear()} aria-label="Clear selection"><svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg></button>
+    <div class="ttl"><h1 class="h20">{n(selected.size)} selected</h1></div>
+    <div class="grow"></div>
+    <button class="btn" onclick={favoriteSelection}><Icon name="heart" />Favorite</button>
+    <button class="btn ghost" onclick={() => selected.clear()}>Clear</button>
+  </header>
+{:else}
+  <header class="top">
+    <div class="ttl"><h1 class="h20">Library</h1><span class="dim t12">{n(library.total)} items</span></div>
+    <div class="grow"></div>
+    {#if inTauri}<button class="btn" onclick={() => jobs.importFolder()} disabled={jobs.current?.state === 'running'}>Import folder…</button>{/if}
+    <div class="seg" role="group" aria-label="Zoom level">
+      {#each zooms as z (z.id)}
+        <button class:on={ui.zoom === z.id} aria-pressed={ui.zoom === z.id} onclick={() => (ui.zoom = z.id)}>{z.label}</button>
+      {/each}
+    </div>
+    <button class="btn icon" class:on={!ui.showWhatsApp} aria-label="Filter" title="Filter" onclick={() => (ui.showWhatsApp = !ui.showWhatsApp)}><Icon name="filter" /></button>
+    <label class="fx ai g8 dim" title="Tile size"><Icon name="grid" /><input class="rng" type="range" min="1" max="5" bind:value={ui.tileSize} style="width:84px" aria-label="Tile size" /></label>
+    <button class="btn icon" aria-label="Select items" title="Select"><Icon name="select" /></button>
+    <button class="btn icon" aria-label={ui.theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'} onclick={() => ui.toggleTheme()}><Icon name={ui.theme === 'dark' ? 'sun' : 'moon'} /></button>
+  </header>
+{/if}
 
 <div class="content">
-  <div class="scroll" style="overflow-y:auto">
-    {#if inTauri && !loading && sections.length === 0}
-      <div class="page-in" style="max-width:480px;margin:12vh auto;text-align:center">
-        <h2 class="h20">Your library is empty</h2>
-        <p class="dim" style="margin:8px 0 16px">Import a folder of photos and videos. They are copied into your library; the originals are never changed.</p>
-        <button class="btn pri lg" onclick={() => jobs.importFolder()}>Import folder…</button>
-      </div>
-    {/if}
-    {#each sections as s (s.key)}
-      <section>
-        <div class="sec" class:y={ui.zoom === 'year'}><h2>{s.label}</h2><span class="cnt">{s.count}</span></div>
-        <div class="grid" style="--cols:{cols}">
-          {#each s.tiles as t (t.id)}<Tile tile={t} showWa={ui.showWhatsApp} />{/each}
-        </div>
-      </section>
-    {/each}
-  </div>
+  {#if inTauri && library.loaded && library.total === 0}
+    <div class="page-in" style="max-width:480px;margin:12vh auto;text-align:center">
+      <h2 class="h20">Your library is empty</h2>
+      <p class="dim" style="margin:8px 0 16px">Import a folder of photos and videos. They are copied into your library; the originals are never changed.</p>
+      <button class="btn pri lg" onclick={() => jobs.importFolder()}>Import folder…</button>
+    </div>
+  {:else}
+    <VirtualGrid
+      zoom={ui.zoom}
+      {cols}
+      {selected}
+      bind:focusIndex
+      showWa={ui.showWhatsApp}
+      onopen={(i) => { focusIndex = i; viewerIndex = i; }}
+      ontoggle={toggle}
+      onfavorite={favorite}
+      onescape={() => selected.clear()}
+    />
+  {/if}
 </div>
+
+{#if viewerIndex !== null}
+  <Viewer index={viewerIndex} onclose={() => { focusIndex = viewerIndex ?? focusIndex; viewerIndex = null; }} onindex={(i) => { viewerIndex = i; focusIndex = i; }} onfavorite={favorite} />
+{/if}

@@ -110,6 +110,72 @@ pub fn count_items(conn: &Connection) -> Result<i64> {
     Ok(conn.query_row("SELECT count(*) FROM assets WHERE trashed_at IS NULL", [], |r| r.get(0))?)
 }
 
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Occurrence {
+    pub source_kind: String,
+    pub source_name: String,
+    pub source_path: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Detail {
+    pub id: i64,
+    pub kind: String,
+    /// Path relative to `<library>/originals`.
+    pub path: String,
+    pub size_bytes: i64,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub duration_ms: Option<i64>,
+    pub taken_at_utc: i64,
+    pub utc_offset_min: i64,
+    pub taken_at_source: String,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub camera_make: Option<String>,
+    pub camera_model: Option<String>,
+    pub favorite: bool,
+    pub occurrences: Vec<Occurrence>,
+}
+
+pub fn get_detail(conn: &Connection, id: i64) -> Result<Detail> {
+    let mut d = conn.query_row(
+        "SELECT id, kind, path, size_bytes, width, height, duration_ms, taken_at_utc, utc_offset_min, taken_at_source,
+                lat, lon, camera_make, camera_model, is_favorite FROM assets WHERE id = ?1",
+        [id],
+        |r| {
+            Ok(Detail {
+                id: r.get(0)?, kind: r.get(1)?, path: r.get(2)?, size_bytes: r.get(3)?, width: r.get(4)?, height: r.get(5)?,
+                duration_ms: r.get(6)?, taken_at_utc: r.get(7)?, utc_offset_min: r.get(8)?, taken_at_source: r.get(9)?,
+                lat: r.get(10)?, lon: r.get(11)?, camera_make: r.get(12)?, camera_model: r.get(13)?,
+                favorite: r.get::<_, i64>(14)? != 0, occurrences: vec![],
+            })
+        },
+    )?;
+    let mut stmt = conn.prepare(
+        "SELECT s.kind, s.name, o.source_path FROM occurrences o JOIN sources s ON s.id = o.source_id
+         WHERE o.asset_id = ?1 ORDER BY o.id",
+    )?;
+    d.occurrences = stmt
+        .query_map([id], |r| Ok(Occurrence { source_kind: r.get(0)?, source_name: r.get(1)?, source_path: r.get(2)? }))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(d)
+}
+
+/// Favorite is a property of the asset, so a merged duplicate keeps it if any member had it (plan 6.2).
+pub fn set_favorite(conn: &Connection, ids: &[i64], favorite: bool) -> Result<usize> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let marks = vec!["?"; ids.len()].join(",");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let mut args: Vec<Value> = vec![Value::Integer(favorite as i64), if favorite { Value::Integer(now) } else { Value::Null }];
+    args.extend(ids.iter().map(|i| Value::Integer(*i)));
+    Ok(conn.execute(&format!("UPDATE assets SET is_favorite = ?, favorited_at = ? WHERE id IN ({marks})"), params_from_iter(args))?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,5 +233,55 @@ mod tests {
         assert_eq!(get_sections(&conn, "year", &vids).unwrap().len(), 1);
         conn.execute("UPDATE assets SET trashed_at = 1 WHERE id = 1", []).unwrap();
         assert_eq!(count_items(&conn).unwrap(), 3);
+    }
+
+    #[test]
+    fn favorite_and_detail_roundtrip() {
+        let conn = db::open_in_memory().unwrap();
+        seed(&conn);
+        conn.execute("INSERT INTO sources (kind, name) VALUES ('folder', '/photos')", []).unwrap();
+        conn.execute(
+            "INSERT INTO occurrences (asset_id, source_id, source_path, source_size, source_mtime, seen_at) VALUES (1, 1, '/photos/a.jpg', 1, 1, 0)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(set_favorite(&conn, &[1, 3], true).unwrap(), 2);
+        let d = get_detail(&conn, 1).unwrap();
+        assert!(d.favorite);
+        assert_eq!(d.occurrences, vec![Occurrence { source_kind: "folder".into(), source_name: "/photos".into(), source_path: "/photos/a.jpg".into() }]);
+        set_favorite(&conn, &[1], false).unwrap();
+        assert!(!get_detail(&conn, 1).unwrap().favorite);
+        assert_eq!(set_favorite(&conn, &[], true).unwrap(), 0);
+        assert!(get_detail(&conn, 999).is_err());
+    }
+
+    #[test]
+    fn hundred_thousand_rows_stay_fast() {
+        let conn = db::open_in_memory().unwrap();
+        let tx = conn.unchecked_transaction().unwrap();
+        {
+            let mut st = tx
+                .prepare("INSERT INTO assets (kind, path, size_bytes, content_hash, taken_at_utc, utc_offset_min, taken_at_source, imported_at)
+                          VALUES ('photo','p',1,?1,?2,60,'exif',0)")
+                .unwrap();
+            for i in 0..100_000_i64 {
+                let mut h = [0u8; 32];
+                h[..8].copy_from_slice(&i.to_le_bytes());
+                st.execute(rusqlite::params![h.as_slice(), 1_500_000_000 + i * 900]).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+        let t = std::time::Instant::now();
+        let days = get_sections(&conn, "day", &Filter::default()).unwrap();
+        let sec_ms = t.elapsed().as_millis();
+        let t = std::time::Instant::now();
+        let page = get_items(&conn, 90_000, 500, &Filter::default()).unwrap();
+        let page_ms = t.elapsed().as_millis();
+        assert_eq!(page.len(), 500);
+        assert!(days.len() > 1000);
+        // Debug build, generous bounds: this guards against accidental full-table-scan-per-row regressions.
+        assert!(sec_ms < 1500, "sections took {sec_ms} ms");
+        assert!(page_ms < 1500, "deep page took {page_ms} ms");
+        eprintln!("100k rows: sections(day) {sec_ms} ms, deep page {page_ms} ms");
     }
 }

@@ -1,0 +1,126 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import Icon from './Icon.svelte';
+  import { library } from '#lib/library.svelte';
+  import { inTauri, mediaUrl, thumbUrl, getDetail, type Detail } from '#lib/api';
+  import { fmtBytes, fmtDateTime, DATE_SOURCE } from '#lib/format';
+
+  type Props = { index: number; onclose: () => void; onindex: (i: number) => void; onfavorite: (id: number, value: boolean) => void };
+  let { index, onclose, onindex, onfavorite }: Props = $props();
+
+  let root: HTMLDivElement;
+  let infoOpen = $state(false);
+  let chromeVisible = $state(true);
+  let idle: ReturnType<typeof setTimeout>;
+  let detail = $state<Detail | null>(null);
+  let fellBack = $state<number | null>(null); // asset id whose original failed to decode (e.g. HEIC)
+
+  const item = $derived(library.item(index));
+  // keep neighbours loaded so arrow keys never land on a blank frame
+  $effect(() => library.ensure(Math.max(0, index - 3), index + 3));
+
+  $effect(() => {
+    const id = item?.id;
+    detail = null;
+    if (!inTauri || id === undefined) return;
+    getDetail(id).then((d) => { if (item?.id === id) detail = d; }, () => {});
+  });
+
+  function wake() {
+    chromeVisible = true;
+    clearTimeout(idle);
+    idle = setTimeout(() => (chromeVisible = false), 2000);
+  }
+  onMount(() => { root.focus(); wake(); return () => clearTimeout(idle); });
+
+  const go = (d: number) => {
+    const n = index + d;
+    if (n >= 0 && n < library.total) onindex(n);
+  };
+  function onkeydown(e: KeyboardEvent) {
+    wake();
+    if (e.key === 'Escape') onclose();
+    else if (e.key === 'ArrowLeft') go(-1);
+    else if (e.key === 'ArrowRight') go(1);
+    else if ((e.key === 'f' || e.key === 'F') && item) onfavorite(item.id, !item.favorite);
+    else if (e.key === 'i' || e.key === 'I') infoOpen = !infoOpen;
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  const when = $derived(item ? fmtDateTime(item.takenAtUtc, item.utcOffsetMin) : null);
+  const original = $derived(item && inTauri && item.kind === 'photo' && fellBack !== item.id ? mediaUrl(item.id) : item ? thumbUrl(item.id, 1024) : '');
+</script>
+
+<div class="viewer" bind:this={root} tabindex="-1" role="dialog" aria-modal="true" aria-label="Viewer" {onkeydown} onmousemove={wake} class:hide={!chromeVisible}>
+  <header class="vbar">
+    <button class="btn ghost icon" onclick={onclose} aria-label="Back to library" title="Back (Esc)"><svg class="i" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg></button>
+    <div class="grow">
+      {#if when}<div class="h15">{when.date}</div><div class="t11 dim">{when.time}{#if index >= 0}&nbsp;· {(index + 1).toLocaleString('en')} of {library.total.toLocaleString('en')}{/if}</div>{/if}
+    </div>
+    {#if item}
+      <button class="btn ghost icon" class:fav={item.favorite} onclick={() => onfavorite(item.id, !item.favorite)} aria-label={item.favorite ? 'Remove from favorites' : 'Add to favorites'} aria-pressed={item.favorite} title="Favorite (F)"><Icon name="heart" filled={item.favorite} /></button>
+    {/if}
+    <button class="btn ghost icon" class:on={infoOpen} onclick={() => (infoOpen = !infoOpen)} aria-label="Info" aria-pressed={infoOpen} title="Info (I)"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" /><path d="M12 11v5M12 8h.01" /></svg></button>
+  </header>
+
+  <div class="stage" class:withinfo={infoOpen}>
+    <button class="nav l" onclick={() => go(-1)} disabled={index <= 0} aria-label="Previous"><svg class="i l" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg></button>
+    {#if !item}
+      <span class="spin"></span>
+    {:else if item.kind === 'video' && inTauri}
+      {#key item.id}<video src={mediaUrl(item.id)} controls autoplay playsinline poster={item.hasThumb ? thumbUrl(item.id, 1024) : undefined}><track kind="captions" /></video>{/key}
+    {:else if inTauri}
+      {#key item.id}<img src={original} alt="" onerror={() => (fellBack = item.id)} draggable="false" />{/key}
+    {:else}
+      <div class="mockimg" style="background:{item.bg}"></div>
+    {/if}
+    <button class="nav r" onclick={() => go(1)} disabled={index >= library.total - 1} aria-label="Next"><svg class="i l" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" /></svg></button>
+  </div>
+
+  {#if infoOpen && item}
+    <aside class="info" aria-label="Details">
+      <h3 class="h20">Details</h3>
+      {#if when}
+        <dl class="kv">
+          <dt>Taken</dt><dd>{when.date}, {when.time}<div class="t11 dim">{DATE_SOURCE[detail?.takenAtSource ?? ''] ?? ''}</div></dd>
+          {#if item.width && item.height}<dt>Size</dt><dd>{item.width} × {item.height}{#if detail} · {fmtBytes(detail.sizeBytes)}{/if}</dd>{/if}
+          {#if detail?.cameraModel}<dt>Camera</dt><dd>{[detail.cameraMake, detail.cameraModel].filter(Boolean).join(' ')}</dd>{/if}
+          {#if detail?.lat != null && detail.lon != null}<dt>Location</dt><dd>{detail.lat.toFixed(4)}, {detail.lon.toFixed(4)}</dd>{/if}
+          {#if detail}<dt>File</dt><dd style="word-break:break-all">{detail.path}</dd>{/if}
+        </dl>
+      {/if}
+      {#if detail?.occurrences.length}
+        <h4 class="up" style="margin:20px 0 8px">Seen in</h4>
+        {#each detail.occurrences as o (o.sourcePath)}
+          <div class="t12" style="padding:4px 0;word-break:break-all">{o.sourcePath}</div>
+        {/each}
+      {/if}
+    </aside>
+  {/if}
+</div>
+
+<style>
+  .viewer { position: fixed; inset: 0; z-index: 60; background: #0a0a0a; color: #ecebe8; display: flex; flex-direction: column; outline: none;
+    --text: #ecebe8; --text-dim: #a3a29e; --surface-2: #1e1e20; --surface-3: #2a2a2d; --border: #2c2c2f; --favorite: #ff6b81; --accent: #e8b66b; --accent-soft: rgba(232,182,107,.14); }
+  .vbar { position: absolute; top: 0; left: 0; right: 0; z-index: 3; display: flex; align-items: center; gap: 8px; padding: 10px 16px; background: linear-gradient(rgba(10,10,10,.8), transparent); transition: opacity var(--ease-panel, 200ms); }
+  .viewer.hide .vbar, .viewer.hide .nav { opacity: 0; pointer-events: none; }
+  .viewer.hide { cursor: none; }
+  .stage { flex: 1; min-height: 0; display: grid; place-items: center; position: relative; transition: margin-right var(--ease-panel, 200ms); }
+  .stage.withinfo { margin-right: 320px; }
+  .stage img, .stage video, .mockimg { max-width: 100%; max-height: 100%; object-fit: contain; }
+  .mockimg { width: min(80%, 120vh); aspect-ratio: 4/3; border-radius: 2px; }
+  .nav { position: absolute; top: 50%; transform: translateY(-50%); width: 44px; height: 64px; display: grid; place-items: center; color: #fff; background: none; border: 0; cursor: pointer; z-index: 2; transition: opacity var(--ease-panel, 200ms); border-radius: 6px; }
+  .nav:hover:not(:disabled) { background: rgba(255,255,255,.08); }
+  .nav:disabled { opacity: .2; cursor: default; }
+  .nav.l { left: 8px; } .nav.r { right: 8px; }
+  .info { position: absolute; top: 0; right: 0; bottom: 0; width: 320px; background: #161617; border-left: 1px solid #2c2c2f; padding: 64px 20px 20px; overflow-y: auto; z-index: 2; animation: slide 200ms ease-out; }
+  @keyframes slide { from { transform: translateX(24px); opacity: 0; } }
+  .kv { display: grid; grid-template-columns: 72px 1fr; gap: 10px 12px; font-size: 12px; margin: 12px 0 0; }
+  .kv dt { color: #a3a29e; } .kv dd { margin: 0; }
+  .fav { color: var(--favorite); }
+  .btn { height: 32px; min-width: 32px; display: inline-grid; place-items: center; border-radius: 6px; border: 1px solid transparent; background: none; color: inherit; cursor: pointer; }
+  .btn:hover { background: rgba(255,255,255,.1); } .btn.on { background: var(--accent-soft); border-color: var(--accent); }
+  @media (prefers-reduced-motion: reduce) { .info { animation: none; } }
+</style>
