@@ -2,6 +2,7 @@
   import { page } from '$app/state';
   import Icon, { type IconName } from './Icon.svelte';
   import { ui } from '#lib/ui.svelte';
+  import { dups } from '#lib/dups.svelte';
 
   type Item = { href: string; label: string; icon: IconName; badge?: string };
   const top: Item[] = [
@@ -9,8 +10,9 @@
     { href: '/favorites', label: 'Favorites', icon: 'heart' },
     { href: '/trips', label: 'Trips', icon: 'map' },
     { href: '/chats', label: 'Chats', icon: 'chat' },
-    { href: '/duplicates', label: 'Duplicates', icon: 'copy', badge: '37' }
+    { href: '/duplicates', label: 'Duplicates', icon: 'copy' }
   ];
+  const badgeFor = (it: Item) => (it.href === '/duplicates' && dups.total > 0 ? dups.total.toLocaleString('en') : it.badge);
   const bottom: Item[] = [
     { href: '/trash', label: 'Trash', icon: 'trash' },
     { href: '/settings', label: 'Settings', icon: 'sliders' }
@@ -28,7 +30,7 @@
   <a class="nav" class:on={active(it.href)} href={it.href} title={it.label} aria-label={it.label}>
     <Icon name={it.icon} size="l" />
     {#if !c}<span>{it.label}</span>{/if}
-    {#if !c && it.badge}<span class="npill">{it.badge}</span>{/if}
+    {#if !c && badgeFor(it)}<span class="npill">{badgeFor(it)}</span>{/if}
   </a>
 {/snippet}
 

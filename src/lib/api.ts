@@ -29,10 +29,22 @@ export type Summary = {
   discovered: number; skippedUnchanged: number; newAssets: number; alreadyInLibrary: number;
   thumbFailures: number; failed: number; errors: string[]; cancelled: boolean;
 };
+export type ScanSummary = { hashed: number; groups: number; exact: number; very: number; similar: number; reclaimableBytes: number; cancelled: boolean };
 export type JobEvent = {
-  id: number; kind: string; state: 'running' | 'done' | 'failed' | 'cancelled';
-  done: number; total: number; summary: Summary | null; error: string | null;
+  id: number; kind: 'import_folder' | 'dup_scan' | string; state: 'running' | 'done' | 'failed' | 'cancelled';
+  done: number; total: number; summary: (Summary & ScanSummary) | null; error: string | null;
 };
+
+export type Tier = 'exact' | 'very' | 'similar';
+export type DupMember = {
+  assetId: number; width: number | null; height: number | null; sizeBytes: number; isPrimary: boolean; hasLocation: boolean;
+  favorite: boolean; takenAtUtc: number; utcOffsetMin: number; hasThumb: boolean; sources: string[];
+  /** Browser-only placeholder fill (mock data). */
+  bg?: string;
+};
+export type DupGroup = { id: number; tier: Tier; status: string; members: DupMember[]; reclaimableBytes: number; newestTaken: number; reason: string };
+export type DupOverview = { counts: { exact: number; very: number; similar: number }; reclaimableBytes: number; lastScan: number | null; groups: DupGroup[] };
+export type Sensitivity = 'strict' | 'normal' | 'loose';
 
 export const mediaUrl = (id: number) => `media://localhost/${id}`;
 export const thumbUrl = (id: number, size: 256 | 1024 = 256) => `thumb://localhost/${size}/${id}`;
@@ -47,6 +59,15 @@ export const setTrashed = (ids: number[], trashed: boolean) => invoke<number>('s
 export const trashStats = (ids?: number[]) => invoke<TrashStats>('trash_stats', { ids: ids ?? null });
 export const deletePermanently = (ids: number[]) => invoke<TrashStats>('delete_permanently', { ids });
 export const listSources = () => invoke<SourceInfo[]>('list_sources');
+export const dupOverview = (tier?: Tier, sort: 'size' | 'date' = 'size') => invoke<DupOverview>('dup_overview', { tier: tier ?? null, sort });
+export const dupGroup = (id: number) => invoke<DupGroup>('dup_group', { id });
+export const dupMerge = (groupId: number, primaryId: number) => invoke<{ groupId: number; copiesTrashed: number; bytesReclaimable: number }>('dup_merge', { groupId, primaryId });
+export const dupDismiss = (groupId: number) => invoke<void>('dup_dismiss', { groupId });
+export const dupMergeAllExact = () => invoke<number[]>('dup_merge_all_exact');
+export const dupUndo = (groupIds: number[]) => invoke<number>('dup_undo', { groupIds });
+export const dupScan = () => invoke<number>('dup_scan');
+export const dupGetSensitivity = () => invoke<Sensitivity>('dup_get_sensitivity');
+export const dupSetSensitivity = (level: Sensitivity) => invoke<void>('dup_set_sensitivity', { level });
 export const libraryInfo = () => invoke<{ path: string; items: number }>('library_info');
 export const importFolder = (path: string) => invoke<number>('import_folder', { path });
 export const cancelJob = (id: number) => invoke<boolean>('cancel_job', { id });
