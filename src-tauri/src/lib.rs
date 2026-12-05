@@ -35,6 +35,10 @@ pub fn run() {
             commands::get_items,
             commands::get_item_detail,
             commands::set_favorite,
+            commands::set_trashed,
+            commands::trash_stats,
+            commands::delete_permanently,
+            commands::list_sources,
             commands::import_folder,
             commands::cancel_job,
         ])

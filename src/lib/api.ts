@@ -6,7 +6,12 @@ import { open } from '@tauri-apps/plugin-dialog';
 export const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
 export type Granularity = 'year' | 'month' | 'day';
-export type Filter = { favoritesOnly?: boolean; kind?: 'photo' | 'video'; hasLocation?: boolean };
+export type Filter = {
+  favoritesOnly?: boolean; kind?: 'photo' | 'video'; hasLocation?: boolean;
+  trashed?: boolean; hideWhatsapp?: boolean; sourceId?: number;
+};
+export type SourceInfo = { id: number; kind: string; name: string; items: number };
+export type TrashStats = { count: number; bytes: number };
 export type Section = { key: string; photos: number; videos: number; offsetIndex: number };
 export type Item = {
   id: number; kind: 'photo' | 'video'; favorite: boolean; hasThumb: boolean;
@@ -38,6 +43,10 @@ export const getItems = (offset: number, limit: number, filter: Filter = {}) =>
   invoke<Item[]>('get_items', { offset, limit, filter });
 export const getDetail = (id: number) => invoke<Detail>('get_item_detail', { id });
 export const setFavorite = (ids: number[], favorite: boolean) => invoke<number>('set_favorite', { ids, favorite });
+export const setTrashed = (ids: number[], trashed: boolean) => invoke<number>('set_trashed', { ids, trashed });
+export const trashStats = (ids?: number[]) => invoke<TrashStats>('trash_stats', { ids: ids ?? null });
+export const deletePermanently = (ids: number[]) => invoke<TrashStats>('delete_permanently', { ids });
+export const listSources = () => invoke<SourceInfo[]>('list_sources');
 export const libraryInfo = () => invoke<{ path: string; items: number }>('library_info');
 export const importFolder = (path: string) => invoke<number>('import_folder', { path });
 export const cancelJob = (id: number) => invoke<boolean>('cancel_job', { id });

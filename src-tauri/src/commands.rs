@@ -23,7 +23,7 @@ impl AppState {
     pub fn new(app_data: PathBuf) -> anyhow::Result<Self> {
         std::fs::create_dir_all(&app_data)?;
         let db_path = app_data.join("library.db");
-        let conn = db::open(&db_path)?;
+        let mut conn = db::open(&db_path)?;
         conn.execute(
             "UPDATE jobs SET state = 'interrupted', finished_at = strftime('%s','now') WHERE state IN ('queued','running')",
             [],
@@ -37,6 +37,8 @@ impl AppState {
                 p
             }
         };
+        // The UI promises "removed after 30 days"; enforce it at startup.
+        let _ = query::purge_expired(&mut conn, &library, 30);
         Ok(Self { reader: Mutex::new(db::open_reader(&db_path)?), db_path, library: Mutex::new(library), running: Mutex::new(None) })
     }
 }
@@ -92,6 +94,27 @@ pub fn get_item_detail(id: i64, state: State<AppState>) -> CmdResult<query::Deta
 #[tauri::command]
 pub fn set_favorite(ids: Vec<i64>, favorite: bool, state: State<AppState>) -> CmdResult<usize> {
     query::set_favorite(&state.reader.lock().unwrap(), &ids, favorite).map_err(err)
+}
+
+#[tauri::command]
+pub fn set_trashed(ids: Vec<i64>, trashed: bool, state: State<AppState>) -> CmdResult<usize> {
+    query::set_trashed(&state.reader.lock().unwrap(), &ids, trashed).map_err(err)
+}
+
+#[tauri::command]
+pub fn trash_stats(ids: Option<Vec<i64>>, state: State<AppState>) -> CmdResult<query::TrashStats> {
+    query::trash_stats(&state.reader.lock().unwrap(), ids.as_deref()).map_err(err)
+}
+
+#[tauri::command]
+pub fn delete_permanently(ids: Vec<i64>, state: State<AppState>) -> CmdResult<query::TrashStats> {
+    let library = state.library.lock().unwrap().clone();
+    query::delete_permanently(&mut state.reader.lock().unwrap(), &library, &ids).map_err(err)
+}
+
+#[tauri::command]
+pub fn list_sources(state: State<AppState>) -> CmdResult<Vec<query::SourceInfo>> {
+    query::list_sources(&state.reader.lock().unwrap()).map_err(err)
 }
 
 #[derive(Serialize, Clone)]

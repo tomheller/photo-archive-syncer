@@ -1,5 +1,5 @@
 // Deterministic fake library for the browser (npm run dev) so the grid can be built and benchmarked at 50k items.
-import type { Item, Section, Granularity } from '#lib/api';
+import type { Item, Section, Granularity, Filter } from '#lib/api';
 
 const N = 50_000;
 const hash = (i: number) => { let h = (i + 1) * 2654435761 >>> 0; h ^= h >>> 15; h = Math.imul(h, 2246822519) >>> 0; return (h ^ (h >>> 13)) >>> 0; };
@@ -19,15 +19,40 @@ const days: Day[] = (() => {
 
 export const MOCK_TOTAL = N;
 
-export function mockSections(g: Granularity): Section[] {
+// Mutable state so favorites and trash behave in the browser exactly like the real backend.
+const favs = new Set<number>(Array.from({ length: N }, (_, i) => i).filter((i) => hash(i) % 23 === 0));
+const trashed = new Map<number, number>(); // mock index -> trashed_at
+const SIZE = 4_200_000;
+let orderKey = '';
+let order: number[] = [];
+
+function isVideo(i: number) { return hash(i) % 17 === 0; }
+
+/** Mock indexes matching the filter, newest first (= ascending index, the list is generated newest-first). */
+function matching(f: Filter): number[] {
+  const key = JSON.stringify([f, favs.size, trashed.size]);
+  if (key === orderKey) return order;
+  const out: number[] = [];
+  for (let i = 0; i < N; i++) {
+    if (!!f.trashed !== trashed.has(i)) continue;
+    if (f.favoritesOnly && !favs.has(i)) continue;
+    if (f.kind && (f.kind === 'video') !== isVideo(i)) continue;
+    if (f.hasLocation) continue; // the mock has no GPS
+    out.push(i);
+  }
+  orderKey = key; order = out;
+  return out;
+}
+
+export function mockSections(g: Granularity, f: Filter = {}): Section[] {
   const len = g === 'year' ? 4 : g === 'month' ? 7 : 10;
+  const list = matching(f);
   const out: Section[] = [];
-  for (const d of days) {
-    const key = d.key.slice(0, len);
-    const last = out[out.length - 1];
-    const videos = Math.round(d.count * 0.06);
-    if (last && last.key === key) { last.photos += d.count - videos; last.videos += videos; }
-    else out.push({ key, photos: d.count - videos, videos, offsetIndex: d.start });
+  for (let pos = 0; pos < list.length; pos++) {
+    const i = list[pos], key = dayOf(i).key.slice(0, len);
+    let last = out[out.length - 1];
+    if (!last || last.key !== key) { last = { key, photos: 0, videos: 0, offsetIndex: pos }; out.push(last); }
+    if (isVideo(i)) last.videos++; else last.photos++;
   }
   return out;
 }
@@ -43,13 +68,20 @@ export function mockItem(i: number): Item {
   const a = `hsl(${hue} 30% ${20 + (h >> 8) % 26}%)`, b = `hsl(${(hue + 35) % 360} 38% ${40 + (h >> 12) % 28}%)`, c = `hsl(${(hue + 190) % 360} 28% ${10 + (h >> 16) % 16}%)`;
   const bg = [`linear-gradient(180deg,${b},${a} 55%,${c} 55%)`, `linear-gradient(135deg,${b},${a} 50%,${c} 50%)`,
     `radial-gradient(circle at 32% 36%,${b},${a} 42%,${c})`, `linear-gradient(200deg,${a},${b} 46%,${c} 46%,${a})`][i % 4];
-  const video = h % 17 === 0;
-  return { id: i + 1, kind: video ? 'video' : 'photo', favorite: h % 23 === 0, hasThumb: false, width: 4032, height: 3024,
+  const video = isVideo(i);
+  return { id: i + 1, kind: video ? 'video' : 'photo', favorite: favs.has(i), hasThumb: false, width: 4032, height: 3024,
     durationMs: video ? 8000 + (h % 50000) : null, takenAtUtc: d.midnight + 9 * 3600 + (i - d.start) * 600, utcOffsetMin: 0, bg };
 }
 
-export function mockItems(offset: number, limit: number): Item[] {
-  const out: Item[] = [];
-  for (let i = offset; i < Math.min(N, offset + limit); i++) out.push(mockItem(i));
-  return out;
+export function mockItems(offset: number, limit: number, f: Filter = {}): Item[] {
+  return matching(f).slice(offset, offset + limit).map(mockItem);
+}
+
+export const mockCount = (f: Filter = {}) => matching(f).length;
+export function mockSetFavorite(ids: number[], v: boolean) { for (const id of ids) v ? favs.add(id - 1) : favs.delete(id - 1); }
+export function mockSetTrashed(ids: number[], v: boolean) { for (const id of ids) v ? trashed.set(id - 1, Date.now()) : trashed.delete(id - 1); }
+export function mockDelete(ids: number[]) { const n = ids.filter((id) => trashed.delete(id - 1)).length; return { count: n, bytes: n * SIZE }; }
+export function mockTrashStats(ids?: number[]) {
+  const n = ids ? ids.filter((id) => trashed.has(id - 1)).length : trashed.size;
+  return { count: n, bytes: n * SIZE };
 }

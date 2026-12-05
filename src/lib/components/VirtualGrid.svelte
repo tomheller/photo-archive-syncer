@@ -13,12 +13,14 @@
     selected: Set<number>;
     focusIndex: number;
     showWa?: boolean;
+    selectMode?: boolean;
     onopen: (index: number) => void;
     ontoggle: (id: number) => void;
     onfavorite: (id: number, value: boolean) => void;
     onescape?: () => void;
+    ondelete?: () => void;
   };
-  let { zoom, cols, selected, focusIndex = $bindable(0), showWa = true, onopen, ontoggle, onfavorite, onescape }: Props = $props();
+  let { zoom, cols, selected, focusIndex = $bindable(0), showWa = true, selectMode = false, onopen, ontoggle, onfavorite, onescape, ondelete }: Props = $props();
 
   const SIDE_L = 20, SIDE_R = 52; // left gutter; right gutter holds the scrubber
   let scroller: HTMLDivElement;
@@ -112,6 +114,7 @@
     if (e.key === 'Enter' && it) { e.preventDefault(); onopen(focusIndex); }
     else if (e.key === ' ' && it) { e.preventDefault(); ontoggle(it.id); }
     else if ((e.key === 'f' || e.key === 'F') && it) { e.preventDefault(); onfavorite(it.id, !it.favorite); }
+    else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); ondelete?.(); }
     else if (e.key === 'Escape') onescape?.();
   }
 
@@ -125,7 +128,7 @@
     focusIndex = index;
     const act = (e.target as HTMLElement).closest<HTMLElement>('[data-act]')?.dataset.act;
     if (act === 'favorite') onfavorite(it.id, !it.favorite);
-    else if (act === 'select' || e.ctrlKey || e.metaKey || selected.size > 0) ontoggle(it.id);
+    else if (act === 'select' || e.ctrlKey || e.metaKey || selectMode || selected.size > 0) ontoggle(it.id);
     else onopen(index);
   }
 </script>

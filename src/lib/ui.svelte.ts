@@ -15,7 +15,19 @@ class UiState {
   sidebarCollapsed = $state(false);
   zoom = $state<Zoom>('month');
   tileSize = $state(3);
-  showWhatsApp = $state(true);
+  /** Timeline filters (Favorites/Trash views layer their own on top). */
+  filter = $state<{ kind?: 'photo' | 'video'; favoritesOnly: boolean; hasLocation: boolean; hideWhatsapp: boolean; sourceId?: number }>({
+    favoritesOnly: false, hasLocation: false, hideWhatsapp: false
+  });
+  selectMode = $state(false);
+
+  get activeFilters() {
+    const f = this.filter;
+    return (f.kind ? 1 : 0) + +f.favoritesOnly + +f.hasLocation + +f.hideWhatsapp + (f.sourceId !== undefined ? 1 : 0);
+  }
+  resetFilters() {
+    this.filter = { favoritesOnly: false, hasLocation: false, hideWhatsapp: false };
+  }
 
   toggleTheme() {
     this.theme = this.theme === 'dark' ? 'light' : 'dark';

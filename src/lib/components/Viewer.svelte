@@ -5,8 +5,8 @@
   import { inTauri, mediaUrl, thumbUrl, getDetail, type Detail } from '#lib/api';
   import { fmtBytes, fmtDateTime, DATE_SOURCE } from '#lib/format';
 
-  type Props = { index: number; onclose: () => void; onindex: (i: number) => void; onfavorite: (id: number, value: boolean) => void };
-  let { index, onclose, onindex, onfavorite }: Props = $props();
+  type Props = { index: number; trashView?: boolean; onclose: () => void; onindex: (i: number) => void; onfavorite: (id: number, value: boolean) => void; ontrash: (id: number) => void };
+  let { index, trashView = false, onclose, onindex, onfavorite, ontrash }: Props = $props();
 
   let root: HTMLDivElement;
   let infoOpen = $state(false);
@@ -44,6 +44,7 @@
     else if (e.key === 'ArrowRight') go(1);
     else if ((e.key === 'f' || e.key === 'F') && item) onfavorite(item.id, !item.favorite);
     else if (e.key === 'i' || e.key === 'I') infoOpen = !infoOpen;
+    else if ((e.key === 'Delete' || e.key === 'Backspace') && item) ontrash(item.id);
     else return;
     e.preventDefault();
     e.stopPropagation();
@@ -61,6 +62,9 @@
     </div>
     {#if item}
       <button class="btn ghost icon" class:fav={item.favorite} onclick={() => onfavorite(item.id, !item.favorite)} aria-label={item.favorite ? 'Remove from favorites' : 'Add to favorites'} aria-pressed={item.favorite} title="Favorite (F)"><Icon name="heart" filled={item.favorite} /></button>
+    {/if}
+    {#if item}
+      <button class="btn ghost" onclick={() => ontrash(item.id)} aria-label={trashView ? 'Restore from Trash' : 'Move to Trash'} title={trashView ? 'Restore' : 'Move to Trash (Delete)'}>{#if trashView}Restore{:else}<Icon name="trash" />{/if}</button>
     {/if}
     <button class="btn ghost icon" class:on={infoOpen} onclick={() => (infoOpen = !infoOpen)} aria-label="Info" aria-pressed={infoOpen} title="Info (I)"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" /><path d="M12 11v5M12 8h.01" /></svg></button>
   </header>
@@ -120,7 +124,7 @@
   .kv { display: grid; grid-template-columns: 72px 1fr; gap: 10px 12px; font-size: 12px; margin: 12px 0 0; }
   .kv dt { color: #a3a29e; } .kv dd { margin: 0; }
   .fav { color: var(--favorite); }
-  .btn { height: 32px; min-width: 32px; display: inline-grid; place-items: center; border-radius: 6px; border: 1px solid transparent; background: none; color: inherit; cursor: pointer; }
+  .btn { height: 32px; min-width: 32px; padding: 0 8px; gap: 6px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; border: 1px solid transparent; background: none; color: inherit; cursor: pointer; }
   .btn:hover { background: rgba(255,255,255,.1); } .btn.on { background: var(--accent-soft); border-color: var(--accent); }
   @media (prefers-reduced-motion: reduce) { .info { animation: none; } }
 </style>

@@ -1,7 +1,7 @@
 // Paged, cached view of the library for the virtual grid. Sections are cheap and refetched on every zoom change;
 // item pages are keyed by position in the newest-first list, so they survive a Year/Month/Day switch.
-import { inTauri, getSections, getItems, setFavorite, type Granularity, type Item, type Section, type Filter } from '#lib/api';
-import { MOCK_TOTAL, mockSections, mockItems } from '#lib/mock/library';
+import { inTauri, getSections, getItems, setFavorite, setTrashed, trashStats, deletePermanently, type Granularity, type Item, type Section, type Filter, type TrashStats } from '#lib/api';
+import { mockSections, mockItems, mockSetFavorite, mockSetTrashed, mockTrashStats, mockDelete } from '#lib/mock/library';
 
 const PAGE = 256;
 const KEEP_PAGES = 48; // ~12k items cached
@@ -20,13 +20,24 @@ class LibrarySource {
   private gen = 0;
 
   async loadSections(g: Granularity) {
-    const secs = inTauri ? await getSections(g, this.filter) : mockSections(g);
+    const filter = this.filter;
+    const secs = inTauri ? await getSections(g, filter) : mockSections(g, filter);
+    if (filter !== this.filter) return; // the filter changed while this request was in flight
     const total = secs.reduce((n, s) => n + s.photos + s.videos, 0);
     if (total !== this.total) this.invalidate();
     this.sections = secs;
-    this.total = inTauri ? total : MOCK_TOTAL;
+    this.total = total;
     this.granularity = g;
     this.loaded = true;
+  }
+
+  /** Switch what the library shows. A new filter drops cached pages because positions mean something else now. */
+  setFilter(f: Filter) {
+    if (JSON.stringify(f) === JSON.stringify(this.filter)) return false;
+    this.filter = f;
+    this.invalidate();
+    this.loaded = false;
+    return true;
   }
 
   invalidate() {
@@ -63,7 +74,7 @@ class LibrarySource {
         this.tick++;
       };
       if (inTauri) getItems(p * PAGE, PAGE, this.filter).then(done, () => this.inflight.delete(p));
-      else queueMicrotask(() => done(mockItems(p * PAGE, PAGE)));
+      else queueMicrotask(() => done(mockItems(p * PAGE, PAGE, this.filter)));
     }
   }
 
@@ -73,13 +84,35 @@ class LibrarySource {
     [...this.pages.keys()].sort((a, b) => Math.abs(b - mid) - Math.abs(a - mid)).slice(0, this.pages.size - KEEP_PAGES).forEach((k) => this.pages.delete(k));
   }
 
-  /** Optimistic favorite toggle for a set of ids that are currently cached. */
+  /** Favorite toggle. In the Favorites view an un-favorited item must leave the list, so that view reloads. */
   async favorite(ids: number[], value: boolean) {
     for (const items of this.pages.values()) for (const it of items) if (ids.includes(it.id)) it.favorite = value;
     this.tick++;
-    if (inTauri) {
-      try { await setFavorite(ids, value); } catch { this.invalidate(); }
-    }
+    try {
+      if (inTauri) await setFavorite(ids, value); else mockSetFavorite(ids, value);
+    } catch { this.invalidate(); }
+    if (this.filter.favoritesOnly && !value) await this.reload();
+  }
+
+  /** Move to trash / restore. Either way the item leaves the current list, so reload it. */
+  async trash(ids: number[], trashed: boolean) {
+    if (inTauri) await setTrashed(ids, trashed); else mockSetTrashed(ids, trashed);
+    await this.reload();
+  }
+
+  async stats(ids?: number[]): Promise<TrashStats> {
+    return inTauri ? trashStats(ids) : mockTrashStats(ids);
+  }
+
+  async deleteForever(ids: number[]): Promise<TrashStats> {
+    const r = inTauri ? await deletePermanently(ids) : mockDelete(ids);
+    await this.reload();
+    return r;
+  }
+
+  async reload() {
+    this.invalidate();
+    await this.loadSections(this.granularity);
   }
 }
 

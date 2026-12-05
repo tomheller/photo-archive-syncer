@@ -12,11 +12,16 @@ pub struct Filter {
     /// "photo" | "video"
     pub kind: Option<String>,
     pub has_location: bool,
+    /// Show the trash instead of the library.
+    pub trashed: bool,
+    /// Hide anything that was seen in a chat (WhatsApp). Chat attribution arrives with M7; until then this matches nothing.
+    pub hide_whatsapp: bool,
+    pub source_id: Option<i64>,
 }
 
 impl Filter {
     fn where_clause(&self) -> (String, Vec<Value>) {
-        let mut sql = String::from("trashed_at IS NULL");
+        let mut sql = String::from(if self.trashed { "trashed_at IS NOT NULL" } else { "trashed_at IS NULL" });
         let mut args = vec![];
         if self.favorites_only {
             sql.push_str(" AND is_favorite = 1");
@@ -27,6 +32,13 @@ impl Filter {
         }
         if self.has_location {
             sql.push_str(" AND lat IS NOT NULL");
+        }
+        if self.hide_whatsapp {
+            sql.push_str(" AND NOT EXISTS (SELECT 1 FROM occurrences o WHERE o.asset_id = assets.id AND o.chat_id IS NOT NULL)");
+        }
+        if let Some(src) = self.source_id {
+            sql.push_str(" AND EXISTS (SELECT 1 FROM occurrences o WHERE o.asset_id = assets.id AND o.source_id = ?)");
+            args.push(Value::Integer(src));
         }
         (sql, args)
     }
@@ -176,6 +188,106 @@ pub fn set_favorite(conn: &Connection, ids: &[i64], favorite: bool) -> Result<us
     Ok(conn.execute(&format!("UPDATE assets SET is_favorite = ?, favorited_at = ? WHERE id IN ({marks})"), params_from_iter(args))?)
 }
 
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+fn in_list(ids: &[i64]) -> (String, Vec<Value>) {
+    (vec!["?"; ids.len()].join(","), ids.iter().map(|i| Value::Integer(*i)).collect())
+}
+
+/// "Delete" means move to the in-app trash (plan, principles): files stay on disk and the move is reversible.
+pub fn set_trashed(conn: &Connection, ids: &[i64], trashed: bool) -> Result<usize> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let (marks, mut args) = in_list(ids);
+    args.insert(0, if trashed { Value::Integer(now()) } else { Value::Null });
+    Ok(conn.execute(&format!("UPDATE assets SET trashed_at = ? WHERE id IN ({marks})"), params_from_iter(args))?)
+}
+
+#[derive(Debug, Serialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashStats {
+    pub count: i64,
+    pub bytes: i64,
+}
+
+/// Size of what a permanent delete would remove. `ids = None` means the whole trash. Only trashed items count.
+pub fn trash_stats(conn: &Connection, ids: Option<&[i64]>) -> Result<TrashStats> {
+    let (mut sql, args) = ("SELECT count(*), coalesce(sum(size_bytes), 0) FROM assets WHERE trashed_at IS NOT NULL".to_string(), match ids {
+        Some(ids) => {
+            let (marks, a) = in_list(ids);
+            (marks, a)
+        }
+        None => (String::new(), vec![]),
+    });
+    if ids.is_some() {
+        sql.push_str(&format!(" AND id IN ({})", args.0));
+    }
+    let (count, bytes) = conn.query_row(&sql, params_from_iter(args.1), |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(TrashStats { count, bytes })
+}
+
+/// Permanently remove trashed items: database rows, the stored file and its thumbnails.
+/// Items that are not in the trash are never touched, whatever ids are passed.
+pub fn delete_permanently(conn: &mut Connection, library: &std::path::Path, ids: &[i64]) -> Result<TrashStats> {
+    let (marks, args) = in_list(ids);
+    let rows: Vec<(i64, String, Vec<u8>, i64)> = {
+        let mut stmt = conn.prepare(&format!("SELECT id, path, content_hash, size_bytes FROM assets WHERE trashed_at IS NOT NULL AND id IN ({marks})"))?;
+        let r = stmt.query_map(params_from_iter(args), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        r.collect::<rusqlite::Result<_>>()?
+    };
+    let tx = conn.transaction()?;
+    for (id, ..) in &rows {
+        tx.execute("DELETE FROM assets WHERE id = ?1", [id])?; // occurrences cascade
+    }
+    tx.commit()?;
+    // Files go after the rows are gone, so a crash leaves orphan files (harmless) rather than rows pointing at nothing.
+    for (_, path, hash, _) in &rows {
+        let _ = std::fs::remove_file(library.join("originals").join(path));
+        let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+        for size in crate::thumbs::SIZES {
+            let _ = std::fs::remove_file(crate::thumbs::thumb_path(library, size, &hex));
+        }
+    }
+    Ok(TrashStats { count: rows.len() as i64, bytes: rows.iter().map(|r| r.3).sum() })
+}
+
+/// Remove items that have been in the trash longer than `days` (the UI promises 30).
+pub fn purge_expired(conn: &mut Connection, library: &std::path::Path, days: i64) -> Result<TrashStats> {
+    let cutoff = now() - days * 86_400;
+    let ids: Vec<i64> = {
+        let mut stmt = conn.prepare("SELECT id FROM assets WHERE trashed_at IS NOT NULL AND trashed_at < ?1")?;
+        let r = stmt.query_map([cutoff], |r| r.get(0))?;
+        r.collect::<rusqlite::Result<_>>()?
+    };
+    if ids.is_empty() {
+        return Ok(TrashStats::default());
+    }
+    delete_permanently(conn, library, &ids)
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceInfo {
+    pub id: i64,
+    pub kind: String,
+    pub name: String,
+    pub items: i64,
+}
+
+pub fn list_sources(conn: &Connection) -> Result<Vec<SourceInfo>> {
+    let mut stmt = conn.prepare(
+        "SELECT s.id, s.kind, s.name,
+                (SELECT count(DISTINCT o.asset_id) FROM occurrences o JOIN assets a ON a.id = o.asset_id
+                 WHERE o.source_id = s.id AND a.trashed_at IS NULL)
+         FROM sources s ORDER BY s.name",
+    )?;
+    let rows = stmt.query_map([], |r| Ok(SourceInfo { id: r.get(0)?, kind: r.get(1)?, name: r.get(2)?, items: r.get(3)? }))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,5 +395,95 @@ mod tests {
         assert!(sec_ms < 1500, "sections took {sec_ms} ms");
         assert!(page_ms < 1500, "deep page took {page_ms} ms");
         eprintln!("100k rows: sections(day) {sec_ms} ms, deep page {page_ms} ms");
+    }
+
+    #[test]
+    fn trash_hides_from_library_and_restores() {
+        let conn = db::open_in_memory().unwrap();
+        seed(&conn);
+        assert_eq!(set_trashed(&conn, &[1, 2], true).unwrap(), 2);
+        assert_eq!(get_items(&conn, 0, 10, &Filter::default()).unwrap().len(), 2);
+        let trash = Filter { trashed: true, ..Default::default() };
+        assert_eq!(get_items(&conn, 0, 10, &trash).unwrap().len(), 2);
+        assert_eq!(get_sections(&conn, "year", &trash).unwrap().iter().map(|s| s.photos + s.videos).sum::<i64>(), 2);
+        set_trashed(&conn, &[1], false).unwrap();
+        assert_eq!(get_items(&conn, 0, 10, &trash).unwrap().len(), 1);
+        assert_eq!(set_trashed(&conn, &[], true).unwrap(), 0);
+    }
+
+    fn with_files(conn: &mut Connection, lib: &std::path::Path) {
+        for (i, rel) in ["2024/03/a.jpg", "2024/03/b.jpg"].iter().enumerate() {
+            let hash = vec![i as u8 + 1; 32];
+            conn.execute(
+                "INSERT INTO assets (kind, path, size_bytes, content_hash, taken_at_utc, utc_offset_min, taken_at_source, imported_at)
+                 VALUES ('photo', ?1, 100, ?2, 1, 0, 'exif', 0)",
+                rusqlite::params![rel, hash],
+            )
+            .unwrap();
+            let f = lib.join("originals").join(rel);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(&f, b"x").unwrap();
+            let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+            for size in crate::thumbs::SIZES {
+                let t = crate::thumbs::thumb_path(lib, size, &hex);
+                std::fs::create_dir_all(t.parent().unwrap()).unwrap();
+                std::fs::write(t, b"t").unwrap();
+            }
+        }
+        conn.execute("INSERT INTO sources (kind, name) VALUES ('folder', 'f')", []).unwrap();
+        conn.execute("INSERT INTO occurrences (asset_id, source_id, source_path, source_size, source_mtime, seen_at) VALUES (1,1,'/f/a',1,1,0)", []).unwrap();
+    }
+
+    #[test]
+    fn permanent_delete_only_touches_trashed_items() {
+        let lib = tempfile::TempDir::new().unwrap();
+        let mut conn = db::open_in_memory().unwrap();
+        with_files(&mut conn, lib.path());
+        // asset 1 trashed, asset 2 is NOT; asking to delete both must only remove 1
+        set_trashed(&conn, &[1], true).unwrap();
+        assert_eq!(trash_stats(&conn, Some(&[1, 2])).unwrap(), TrashStats { count: 1, bytes: 100 });
+        let r = delete_permanently(&mut conn, lib.path(), &[1, 2]).unwrap();
+        assert_eq!(r, TrashStats { count: 1, bytes: 100 });
+        assert!(!lib.path().join("originals/2024/03/a.jpg").exists());
+        assert!(lib.path().join("originals/2024/03/b.jpg").exists(), "untrashed file must survive");
+        let left: i64 = conn.query_row("SELECT count(*) FROM assets", [], |r| r.get(0)).unwrap();
+        let occ: i64 = conn.query_row("SELECT count(*) FROM occurrences", [], |r| r.get(0)).unwrap();
+        assert_eq!((left, occ), (1, 0), "occurrences cascade with the asset");
+        let hex1 = "01".repeat(32);
+        assert!(!crate::thumbs::thumb_path(lib.path(), 256, &hex1).exists());
+        assert!(crate::thumbs::thumb_path(lib.path(), 256, &"02".repeat(32)).exists());
+    }
+
+    #[test]
+    fn purge_respects_retention() {
+        let lib = tempfile::TempDir::new().unwrap();
+        let mut conn = db::open_in_memory().unwrap();
+        with_files(&mut conn, lib.path());
+        let day = 86_400;
+        conn.execute("UPDATE assets SET trashed_at = ?1 WHERE id = 1", [now() - 31 * day]).unwrap(); // expired
+        conn.execute("UPDATE assets SET trashed_at = ?1 WHERE id = 2", [now() - 29 * day]).unwrap(); // still recoverable
+        let r = purge_expired(&mut conn, lib.path(), 30).unwrap();
+        assert_eq!(r.count, 1);
+        assert_eq!(trash_stats(&conn, None).unwrap().count, 1);
+        assert_eq!(purge_expired(&mut conn, lib.path(), 30).unwrap(), TrashStats::default());
+    }
+
+    #[test]
+    fn source_and_chat_filters() {
+        let conn = db::open_in_memory().unwrap();
+        seed(&conn);
+        conn.execute("INSERT INTO sources (kind, name) VALUES ('folder', 'a'), ('phone', 'b')", []).unwrap();
+        conn.execute("INSERT INTO chats (display_name) VALUES ('Family')", []).unwrap();
+        conn.execute("INSERT INTO occurrences (asset_id, source_id, source_path, source_size, source_mtime, seen_at) VALUES (1,1,'x',1,1,0)", []).unwrap();
+        conn.execute("INSERT INTO occurrences (asset_id, source_id, source_path, source_size, source_mtime, seen_at, chat_id) VALUES (2,2,'y',1,1,0,1)", []).unwrap();
+        let by_src = Filter { source_id: Some(2), ..Default::default() };
+        assert_eq!(get_items(&conn, 0, 10, &by_src).unwrap().iter().map(|i| i.id).collect::<Vec<_>>(), [2]);
+        let hide = Filter { hide_whatsapp: true, ..Default::default() };
+        assert_eq!(get_items(&conn, 0, 10, &hide).unwrap().len(), 3, "the chat-attributed item is hidden");
+        // combined with another filter the argument order must still line up
+        let both = Filter { kind: Some("photo".into()), source_id: Some(1), ..Default::default() };
+        assert_eq!(get_items(&conn, 0, 10, &both).unwrap().iter().map(|i| i.id).collect::<Vec<_>>(), [1]);
+        let srcs = list_sources(&conn).unwrap();
+        assert_eq!(srcs.iter().map(|s| s.items).collect::<Vec<_>>(), [1, 1]);
     }
 }

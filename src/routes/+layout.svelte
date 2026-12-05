@@ -3,6 +3,7 @@
   import '#lib/pas.css';
   import Sidebar from '#lib/components/Sidebar.svelte';
   import JobTray from '#lib/components/JobTray.svelte';
+  import Toasts from '#lib/components/Toasts.svelte';
   import { ui } from '#lib/ui.svelte';
   import { jobs } from '#lib/jobs.svelte';
   import { onMount } from 'svelte';
@@ -16,4 +17,5 @@
   <Sidebar />
   <div class="main">{@render children()}</div>
   <JobTray />
+  <Toasts />
 </div>
