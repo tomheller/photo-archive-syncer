@@ -1,0 +1,38 @@
+/* Photo Archive Syncer — design tokens.
+   Apply data-theme="dark" | "light" on the app root (follow prefers-color-scheme by default). */
+:root {
+  /* spacing (4 px grid) */
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px; --sp-7: 48px;
+  /* radius */
+  --r-tile: 2px; --r-ctl: 6px; --r-card: 10px; --r-pill: 999px;
+  /* motion */
+  --ease-hover: 120ms ease-out; --ease-panel: 200ms ease-out; --ease-viewer: 240ms cubic-bezier(.2,.7,.2,1);
+  /* type */
+  --ui: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --serif: "Newsreader", "Source Serif 4", Georgia, serif;
+  --fs-meta: 11px; --fs-body: 13px; --fs-emph: 15px; --fs-section: 20px; --fs-title: 32px;
+  /* fixed */
+  --wa: #25D366;          /* chat-source dot only, never an accent */
+  --fav-on-media: #FF6B81; /* heart on dark scrims, both themes */
+}
+[data-theme="dark"] {
+  --bg: #0F0F10; --surface-1: #161617; --surface-2: #1E1E20; --surface-3: #2A2A2D; --border: #2C2C2F;
+  --text: #ECEBE8; --text-dim: #A3A29E; --text-faint: #8B8A86;
+  --accent: #E8B66B; --accent-text: #E8B66B; --accent-contrast: #1A1204; --accent-soft: rgba(232,182,107,.14);
+  --favorite: #FF6B81;
+  --success: #6CC38A; --success-soft: rgba(108,195,138,.12);
+  --warning: #F0A04B; --warn-soft: rgba(240,160,75,.12);
+  --danger: #E5604F;  --danger-soft: rgba(229,96,79,.12); --danger-contrast: #1F0A06;
+  --shadow: 0 8px 28px rgba(0,0,0,.45);
+}
+[data-theme="light"] {
+  --bg: #F7F6F3; --surface-1: #FFFFFF; --surface-2: #EFEDE8; --surface-3: #E3E0D9; --border: #DDD9D0;
+  --text: #1B1A18; --text-dim: #5A5850; --text-faint: #6F6C63;
+  --accent: #9A6212; --accent-text: #8A5710; --accent-contrast: #FFFFFF; --accent-soft: rgba(154,98,18,.10);
+  --favorite: #D63D57;
+  --success: #267A47; --success-soft: rgba(38,122,71,.10);
+  --warning: #A85A0A; --warn-soft: rgba(168,90,10,.09);
+  --danger: #B3321F;  --danger-soft: rgba(179,50,31,.08); --danger-contrast: #FFFFFF;
+  --shadow: 0 8px 28px rgba(40,30,10,.16);
+}
+@media (prefers-reduced-motion: reduce) { :root { --ease-viewer: 1ms linear; } }
