@@ -1,6 +1,6 @@
 //! Tauri commands, app state, job bookkeeping and the `thumb://` protocol.
 
-use crate::{db, dedupe, devices, geo, ingest, query, takeout, thumbs};
+use crate::{chats, db, dedupe, devices, geo, ingest, query, takeout, thumbs, whatsapp};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -413,6 +413,60 @@ fn start_takeout_import(app: AppHandle, state: &AppState) -> CmdResult<i64> {
 #[tauri::command]
 pub fn takeout_import(app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
     start_takeout_import(app, &state)
+}
+
+// ---------- chats ----------
+
+#[tauri::command]
+pub fn chats_overview(state: State<AppState>) -> CmdResult<chats::ChatsOverview> {
+    chats::overview(&state.reader.lock().unwrap()).map_err(err)
+}
+
+#[tauri::command]
+pub fn chat_get(id: i64, state: State<AppState>) -> CmdResult<chats::ChatCard> {
+    chats::get_chat(&state.reader.lock().unwrap(), id).map_err(err)
+}
+
+#[tauri::command]
+pub fn chat_create(name: String, is_group: bool, state: State<AppState>) -> CmdResult<i64> {
+    chats::create(&state.reader.lock().unwrap(), &name, is_group).map_err(err)
+}
+
+#[tauri::command]
+pub fn chat_set_alias(id: i64, alias: String, state: State<AppState>) -> CmdResult<()> {
+    chats::set_alias(&state.reader.lock().unwrap(), id, &alias).map_err(err)
+}
+
+#[tauri::command]
+pub fn chats_assign(asset_ids: Vec<i64>, chat_id: i64, state: State<AppState>) -> CmdResult<usize> {
+    chats::assign(&mut state.reader.lock().unwrap(), &asset_ids, chat_id).map_err(err)
+}
+
+#[tauri::command]
+pub fn chats_unassign(asset_ids: Vec<i64>, state: State<AppState>) -> CmdResult<usize> {
+    chats::unassign(&state.reader.lock().unwrap(), &asset_ids).map_err(err)
+}
+
+#[tauri::command]
+pub fn chats_merge(ids: Vec<i64>, state: State<AppState>) -> CmdResult<i64> {
+    chats::merge(&mut state.reader.lock().unwrap(), &ids).map_err(err)
+}
+
+#[tauri::command]
+pub fn chat_delete(id: i64, state: State<AppState>) -> CmdResult<()> {
+    chats::delete(&mut state.reader.lock().unwrap(), id).map_err(err)
+}
+
+/// Match a phone's WhatsApp files to chats using a decrypted `msgstore.db`. If the phone is plugged in, its contacts
+/// are read to name individual chats; if not, chats are named by phone number.
+#[tauri::command]
+pub fn chats_resolve(source_id: i64, db_path: String, state: State<AppState>) -> CmdResult<whatsapp::ResolveSummary> {
+    if state.running.lock().unwrap().is_some() {
+        return Err("Wait for the running job to finish first.".into());
+    }
+    let mut conn = state.reader.lock().unwrap();
+    let contacts = devices::serial_of(&conn, source_id).ok().and_then(|serial| adb_for(&serial).ok()).map(|a| a.contacts()).unwrap_or_default();
+    whatsapp::resolve_from_db(&mut conn, Some(source_id), std::path::Path::new(&db_path), &contacts).map_err(err)
 }
 
 #[tauri::command]

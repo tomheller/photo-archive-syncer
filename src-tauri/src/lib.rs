@@ -1,3 +1,4 @@
+mod chats;
 mod commands;
 mod dates;
 mod db;
@@ -9,6 +10,7 @@ mod meta;
 mod query;
 mod takeout;
 mod thumbs;
+mod whatsapp;
 
 use tauri::Manager;
 
@@ -77,6 +79,15 @@ pub fn run() {
             commands::takeout_set_inbox,
             commands::takeout_set_auto,
             commands::takeout_import,
+            commands::chats_overview,
+            commands::chat_get,
+            commands::chat_create,
+            commands::chat_set_alias,
+            commands::chats_assign,
+            commands::chats_unassign,
+            commands::chats_merge,
+            commands::chat_delete,
+            commands::chats_resolve,
             commands::import_folder,
             commands::cancel_job,
         ])

@@ -1,0 +1,240 @@
+//! WhatsApp chat attribution (plan 4.2). Media files do not say which chat they belong to; WhatsApp's message
+//! database does. This module reads a *decrypted* `msgstore.db` and attaches each synced file to its chat.
+//!
+//! Decrypting the phone's encrypted backup (`msgstore.db.crypt15`) with the key from 1Password is not built yet, see
+//! docs/FOLLOW_UP_PLAN.md. Until then the database can be decrypted with the open-source `wa-crypt-tools` and picked by hand.
+
+use anyhow::{bail, Context, Result};
+use rusqlite::{params, Connection, OpenFlags};
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::time::UNIX_EPOCH;
+
+/// Same rule as migration 0004, applied to files as they are imported.
+pub fn is_whatsapp_path(path: &str) -> bool {
+    let p = path.to_ascii_lowercase();
+    p.contains("/whatsapp/media/") || p.contains("/whatsapp business/media/") || p.contains("com.whatsapp")
+}
+
+/// The part WhatsApp's database uses: the path below the `Media/` folder, e.g. `WhatsApp Images/Sent/IMG-1.jpg`.
+pub fn media_key(path: &str) -> Option<String> {
+    let lower = path.to_ascii_lowercase();
+    let i = lower.rfind("/media/")?;
+    Some(path[i + "/media/".len()..].to_string())
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Digits only, international form: "+41 79 123 45 67", "0041791234567" and "41791234567" are the same number.
+pub fn normalize_number(s: &str) -> String {
+    let d: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+    d.strip_prefix("00").map(String::from).unwrap_or(d)
+}
+
+pub struct JidKey {
+    /// What identifies the chat across phones.
+    pub key: String,
+    pub is_group: bool,
+    /// For individuals: the phone number's digits.
+    pub number: Option<String>,
+}
+
+/// `41791234567@s.whatsapp.net`, `41791234567:12@s.whatsapp.net` (a linked device), `1203630@g.us`. Status and broadcast are not chats.
+pub fn jid_key(raw: &str) -> Option<JidKey> {
+    let (user, server) = raw.split_once('@')?;
+    match server {
+        "g.us" => Some(JidKey { key: raw.to_string(), is_group: true, number: None }),
+        "s.whatsapp.net" | "c.us" => {
+            let digits = normalize_number(user.split(':').next()?);
+            (!digits.is_empty()).then(|| JidKey { key: format!("{digits}@s.whatsapp.net"), is_group: false, number: Some(digits) })
+        }
+        "lid" => Some(JidKey { key: raw.split(':').next().map(|u| format!("{u}@lid")).unwrap_or_else(|| raw.to_string()), is_group: false, number: None }),
+        _ => None,
+    }
+}
+
+/// Contacts from `adb shell content query --uri content://com.android.contacts/data/phones --projection display_name:data1`.
+/// Rows look like `Row: 0 display_name=Maya, data1=+41 79 123 45 67`. Returns normalised number → name.
+pub fn parse_contacts(output: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for line in output.lines() {
+        let Some(rest) = line.split_once("display_name=").map(|x| x.1) else { continue };
+        let Some((name, number)) = rest.rsplit_once(", data1=") else { continue };
+        let n = normalize_number(number);
+        if !n.is_empty() && !name.trim().is_empty() && name != "NULL" {
+            out.entry(n).or_insert_with(|| name.trim().to_string());
+        }
+    }
+    out
+}
+
+pub fn display_number(digits: &str) -> String {
+    format!("+{digits}")
+}
+
+#[derive(Debug, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveSummary {
+    /// Files attached to a chat by their path, and by file name plus size when the path did not match.
+    pub matched: usize,
+    pub matched_by_name: usize,
+    /// Files found in more than one chat (forwarded copies share a path); the earliest message won.
+    pub ambiguous: usize,
+    /// WhatsApp files still without a chat after this run: newer than the backup, or not in it.
+    pub still_unsorted: usize,
+    pub chats_created: usize,
+    /// When the database file was last written, i.e. how old the backup is.
+    pub backup_modified: Option<i64>,
+}
+
+struct Row {
+    file_path: String,
+    size: Option<i64>,
+    jid: String,
+    subject: Option<String>,
+}
+
+fn read_messages(db: &Path) -> Result<Vec<Row>> {
+    let src = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).with_context(|| format!("cannot open {}", db.display()))?;
+    let mut stmt = src
+        .prepare(
+            "SELECT mm.file_path, mm.file_size, j.raw_string, c.subject
+             FROM message_media mm
+             JOIN message m ON m._id = mm.message_row_id
+             JOIN chat c ON c._id = m.chat_row_id
+             JOIN jid j ON j._id = c.jid_row_id
+             WHERE mm.file_path IS NOT NULL AND mm.file_path <> ''
+             ORDER BY m._id",
+        )
+        .map_err(|_| anyhow::anyhow!("This does not look like a WhatsApp message database, or it is in an older format that is not supported yet."))?;
+    let rows = stmt.query_map([], |r| Ok(Row { file_path: r.get(0)?, size: r.get(1).ok(), jid: r.get(2)?, subject: r.get(3)? }))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Find or create the chat for a WhatsApp id, keeping names current: a group's subject, a contact's name once known.
+/// A name the user set themselves (the alias) is never touched.
+pub fn chat_for(conn: &Connection, raw_jid: &str, subject: Option<&str>, contacts: &HashMap<String, String>, created: &mut usize) -> Result<Option<i64>> {
+    let Some(k) = jid_key(raw_jid) else { return Ok(None) };
+    let existing: Option<(i64, String)> = conn
+        .query_row("SELECT id, display_name FROM chats WHERE jid = ?1", [&k.key], |r| Ok((r.get(0)?, r.get(1)?)))
+        .ok()
+        .or_else(|| conn.query_row("SELECT c.id, c.display_name FROM chat_jid_alias a JOIN chats c ON c.id = a.chat_id WHERE a.jid = ?1", [&k.key], |r| Ok((r.get(0)?, r.get(1)?))).ok());
+    let wanted = if k.is_group {
+        subject.filter(|s| !s.trim().is_empty()).map(|s| s.trim().to_string())
+    } else {
+        k.number.as_ref().and_then(|n| contacts.get(n)).cloned()
+    };
+    match existing {
+        Some((id, name)) => {
+            if let Some(w) = wanted.filter(|w| *w != name) {
+                conn.execute("UPDATE chats SET display_name = ?2 WHERE id = ?1", params![id, w])?;
+            }
+            Ok(Some(id))
+        }
+        None => {
+            let name = wanted.unwrap_or_else(|| k.number.as_deref().map(display_number).unwrap_or_else(|| if k.is_group { "Group".into() } else { "Unknown contact".into() }));
+            conn.execute("INSERT INTO chats (jid, display_name, is_group) VALUES (?1, ?2, ?3)", params![k.key, name, k.is_group as i64])?;
+            *created += 1;
+            Ok(Some(conn.last_insert_rowid()))
+        }
+    }
+}
+
+/// Attach WhatsApp files to their chats using a decrypted `msgstore.db`. `source_id` limits it to one phone (the database
+/// belongs to one WhatsApp account). Only files with no chat yet are touched, so manual assignments survive a re-run.
+pub fn resolve_from_db(conn: &mut Connection, source_id: Option<i64>, msgstore: &Path, contacts: &HashMap<String, String>) -> Result<ResolveSummary> {
+    let rows = read_messages(msgstore)?;
+    if rows.is_empty() {
+        bail!("That database has no media messages in it.");
+    }
+    let mut sum = ResolveSummary { backup_modified: std::fs::metadata(msgstore).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64), ..Default::default() };
+
+    // path (lower-cased) → chats that sent or received it, earliest message first; file name → the same with sizes
+    let mut by_path: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, r) in rows.iter().enumerate() {
+        let rel = r.file_path.strip_prefix("Media/").unwrap_or(&r.file_path);
+        by_path.entry(rel.to_ascii_lowercase()).or_default().push(i);
+        by_name.entry(file_name(rel).to_ascii_lowercase()).or_default().push(i);
+    }
+
+    let tx = conn.transaction()?;
+    let todo: Vec<(i64, String, i64)> = {
+        let mut stmt = tx.prepare("SELECT id, source_path, source_size FROM occurrences WHERE wa = 1 AND chat_id IS NULL AND (?1 IS NULL OR source_id = ?1)")?;
+        let r = stmt.query_map([source_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        r.collect::<rusqlite::Result<_>>()?
+    };
+    let mut chat_ids: HashMap<String, Option<i64>> = HashMap::new();
+    for (occ, path, size) in todo {
+        let key = media_key(&path);
+        let mut hit: Option<Vec<usize>> = key.as_ref().and_then(|k| by_path.get(&k.to_ascii_lowercase()).cloned());
+        let mut by_filename = false;
+        if hit.is_none() {
+            // The folder layout differs between WhatsApp versions; fall back to file name + size, but only if unambiguous.
+            let cands: Vec<usize> = by_name.get(&file_name(&path).to_ascii_lowercase()).map(|v| v.iter().copied().filter(|&i| rows[i].size == Some(size)).collect()).unwrap_or_default();
+            let chats: HashSet<&str> = cands.iter().map(|&i| rows[i].jid.as_str()).collect();
+            if chats.len() == 1 {
+                hit = Some(cands);
+                by_filename = true;
+            }
+        }
+        let Some(hit) = hit else { continue };
+        let first = &rows[hit[0]];
+        if hit.iter().any(|&i| jid_key(&rows[i].jid).map(|k| k.key) != jid_key(&first.jid).map(|k| k.key)) {
+            sum.ambiguous += 1;
+        }
+        let chat = match chat_ids.get(&first.jid) {
+            Some(c) => *c,
+            None => {
+                let c = chat_for(&tx, &first.jid, first.subject.as_deref(), contacts, &mut sum.chats_created)?;
+                chat_ids.insert(first.jid.clone(), c);
+                c
+            }
+        };
+        if let Some(c) = chat {
+            tx.execute("UPDATE occurrences SET chat_id = ?2 WHERE id = ?1", params![occ, c])?;
+            if by_filename { sum.matched_by_name += 1 } else { sum.matched += 1 }
+        }
+    }
+    // Names can improve without any new file: refresh every chat this database mentions.
+    for r in &rows {
+        let mut n = 0;
+        let _ = chat_for(&tx, &r.jid, r.subject.as_deref(), contacts, &mut n).ok().flatten();
+        sum.chats_created += n;
+    }
+    sum.still_unsorted = tx.query_row("SELECT count(*) FROM occurrences WHERE wa = 1 AND chat_id IS NULL AND (?1 IS NULL OR source_id = ?1)", [source_id], |r| r.get::<_, i64>(0))? as usize;
+    tx.commit()?;
+    Ok(sum)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_and_number_helpers() {
+        assert!(is_whatsapp_path("/sdcard/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/IMG-1.jpg"));
+        assert!(is_whatsapp_path("/sdcard/WhatsApp/Media/WhatsApp Video/VID-1.mp4"));
+        assert!(!is_whatsapp_path("/sdcard/DCIM/Camera/IMG_1.jpg") && !is_whatsapp_path("/home/me/Pictures/whatsapp-export/a.jpg"));
+        assert_eq!(media_key("/sdcard/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/Sent/IMG-1.jpg").as_deref(), Some("WhatsApp Images/Sent/IMG-1.jpg"));
+        assert_eq!(media_key("/x/y.jpg"), None);
+        assert_eq!(normalize_number("+41 79 123 45 67"), "41791234567");
+        assert_eq!(normalize_number("0041791234567"), "41791234567");
+        let k = jid_key("41791234567:12@s.whatsapp.net").unwrap();
+        assert_eq!((k.key.as_str(), k.is_group, k.number.as_deref()), ("41791234567@s.whatsapp.net", false, Some("41791234567")));
+        assert!(jid_key("120363041@g.us").unwrap().is_group);
+        assert!(jid_key("status@broadcast").is_none() && jid_key("nonsense").is_none());
+    }
+
+    #[test]
+    fn contacts_output_is_parsed() {
+        let out = "Row: 0 display_name=Maya, data1=+41 79 123 45 67\nRow: 1 display_name=Smith, John, data1=0041 79 555 00 11\nRow: 2 display_name=NULL, data1=123\nRow: 3 display_name=Mum, data1=\nnoise";
+        let c = parse_contacts(out);
+        assert_eq!(c.get("41791234567").map(String::as_str), Some("Maya"));
+        assert_eq!(c.get("41795550011").map(String::as_str), Some("Smith, John"), "commas in a name survive");
+        assert_eq!(c.len(), 2);
+    }
+}

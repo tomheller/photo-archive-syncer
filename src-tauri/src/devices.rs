@@ -136,6 +136,13 @@ impl Adb {
         self.shell("getprop ro.product.manufacturer").map(|s| s.trim().to_string()).unwrap_or_default()
     }
 
+    /// Contact names for chat titles (read-only query of the phone's contacts). Empty if the phone refuses.
+    pub fn contacts(&self) -> std::collections::HashMap<String, String> {
+        self.shell("content query --uri content://com.android.contacts/data/phones --projection display_name:data1")
+            .map(|o| crate::whatsapp::parse_contacts(&o))
+            .unwrap_or_default()
+    }
+
     pub fn sd_volumes(&self) -> Vec<String> {
         self.shell("ls /storage").map(|s| parse_sd_volumes(&s)).unwrap_or_default()
     }

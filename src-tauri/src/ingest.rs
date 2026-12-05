@@ -331,9 +331,9 @@ fn link_existing(tx: &rusqlite::Transaction, source_id: i64, entry: &Entry, hash
 
 fn insert_occurrence(tx: &rusqlite::Transaction, asset_id: i64, source_id: i64, e: &Entry) -> Result<()> {
     tx.execute(
-        "INSERT OR IGNORE INTO occurrences (asset_id, source_id, source_path, source_size, source_mtime, seen_at)
-         VALUES (?1,?2,?3,?4,?5,?6)",
-        params![asset_id, source_id, e.source_path, e.size as i64, e.mtime, now()],
+        "INSERT OR IGNORE INTO occurrences (asset_id, source_id, source_path, source_size, source_mtime, seen_at, wa)
+         VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        params![asset_id, source_id, e.source_path, e.size as i64, e.mtime, now(), crate::whatsapp::is_whatsapp_path(&e.source_path) as i64],
     )?;
     Ok(())
 }
