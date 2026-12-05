@@ -3,6 +3,7 @@
   import Icon, { type IconName } from './Icon.svelte';
   import { ui } from '#lib/ui.svelte';
   import { dups } from '#lib/dups.svelte';
+  import { devices } from '#lib/devices.svelte';
 
   type Item = { href: string; label: string; icon: IconName; badge?: string };
   const top: Item[] = [
@@ -17,11 +18,9 @@
     { href: '/trash', label: 'Trash', icon: 'trash' },
     { href: '/settings', label: 'Settings', icon: 'sliders' }
   ];
-  // Placeholder until the device layer lands (M6).
-  const phones = [
-    { name: "Alex's Pixel 8", state: 'Connected' },
-    { name: "Alex's Galaxy", state: 'Connected' }
-  ];
+  const phones = $derived(devices.view.devices.filter((d) => d.registered || d.state !== 'disconnected'));
+  const stateText = (s: string) => (s === 'ready' ? 'Connected' : s === 'unauthorized' ? 'Allow on phone' : s === 'disconnected' ? 'Not connected' : 'Not responding');
+  const dotClass = (s: string) => (s === 'ready' ? 'ok' : s === 'disconnected' ? '' : 'warn');
   const active = (href: string) => (href === '/' ? page.url.pathname === '/' : page.url.pathname.startsWith(href));
   const c = $derived(ui.sidebarCollapsed);
 </script>
@@ -43,11 +42,11 @@
   <div class="sep"></div>
   <a class="nav" class:on={active('/devices')} href="/devices" title="Devices" aria-label="Devices">
     <Icon name="phone" size="l" />
-    {#if !c}<span>Devices</span>{:else}<i class="dot ok ov"></i>{/if}
+    {#if !c}<span>Devices</span>{:else if devices.ready.length}<i class="dot ok ov"></i>{/if}
   </a>
   {#if !c}
-    {#each phones as p (p.name)}
-      <a class="nav sub" href="/devices" title={p.name}><i class="dot ok"></i><span>{p.name}</span><span class="t11 dim" style="margin-left:auto">{p.state}</span></a>
+    {#each phones as p (p.serial)}
+      <a class="nav sub" href="/devices" title={p.name}><i class="dot {dotClass(p.state)}"></i><span>{p.name}</span><span class="t11 dim" style="margin-left:auto">{stateText(p.state)}</span></a>
     {/each}
   {/if}
   <div class="sep"></div>

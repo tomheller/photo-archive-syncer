@@ -1,3 +1,4 @@
+import { devices } from '#lib/devices.svelte';
 import { inTauri, onJobProgress, importFolder, cancelJob, pickFolder, type JobEvent } from '#lib/api';
 
 class Jobs {
@@ -14,6 +15,7 @@ class Jobs {
       // A final event (done/cancelled/failed) carries done=0; keep the last counts for display.
       this.current = e.state === 'running' ? e : { ...e, done: this.current?.done ?? 0, total: this.current?.total ?? 0 };
       if (e.state !== 'running') this.revision++;
+      devices.onJob(e);
     });
   }
 

@@ -37,7 +37,7 @@ export type Summary = {
 };
 export type ScanSummary = { hashed: number; groups: number; exact: number; very: number; similar: number; reclaimableBytes: number; cancelled: boolean };
 export type JobEvent = {
-  id: number; kind: 'import_folder' | 'dup_scan' | string; state: 'running' | 'done' | 'failed' | 'cancelled';
+  id: number; kind: 'import_folder' | 'dup_scan' | 'device_sync' | string; state: 'running' | 'done' | 'failed' | 'cancelled';
   done: number; total: number; summary: (Summary & ScanSummary) | null; error: string | null;
 };
 
@@ -51,6 +51,15 @@ export type TripDetail = TripCard & { days: TripDay[] };
 export type TripsOverview = { trips: TripCard[]; unreviewed: number };
 export type TripSettings = { homes: { lat: number; lon: number }[]; homesAuto: boolean; minKm: number; gapHours: number; homeNames: string[] };
 export type DetectSummary = { trips: number; newTrips: number; homeFound: boolean };
+
+export type DeviceRoot = { id: string; label: string; path: string; enabled: boolean };
+export type DeviceInfo = {
+  sourceId: number | null; serial: string; model: string | null; name: string;
+  state: 'ready' | 'unauthorized' | 'offline' | 'disconnected' | string;
+  registered: boolean; lastSyncAt: number | null; items: number; roots: DeviceRoot[];
+};
+export type DevicesView = { adb: string | null; devices: DeviceInfo[] };
+export type SyncSummary = Summary & { roots: { label: string; path: string; files: number; missing: boolean }[] };
 
 export type Tier = 'exact' | 'very' | 'similar';
 export type DupMember = {
@@ -99,6 +108,12 @@ export const tripSplit = (id: number, day: string) => invoke<number>('trip_split
 export const tripDelete = (id: number) => invoke<void>('trip_delete', { id });
 export const tripsGetSettings = () => invoke<TripSettings>('trips_get_settings');
 export const tripsSetSettings = (settings: TripSettings) => invoke<DetectSummary>('trips_set_settings', { settings });
+export const devicesList = () => invoke<DevicesView>('devices_list');
+export const deviceRegister = (serial: string, name: string) => invoke<number>('device_register', { serial, name });
+export const deviceRename = (id: number, name: string) => invoke<void>('device_rename', { id, name });
+export const deviceSetRoots = (id: number, roots: DeviceRoot[]) => invoke<void>('device_set_roots', { id, roots });
+export const deviceSync = (id: number) => invoke<number>('device_sync', { id });
+export const onDevicesChanged = (cb: () => void): Promise<UnlistenFn> => listen('devices-changed', () => cb());
 export const libraryInfo = () => invoke<{ path: string; items: number }>('library_info');
 export const importFolder = (path: string) => invoke<number>('import_folder', { path });
 export const cancelJob = (id: number) => invoke<boolean>('cancel_job', { id });

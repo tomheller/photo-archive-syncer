@@ -7,8 +7,9 @@
   import { ui } from '#lib/ui.svelte';
   import { jobs } from '#lib/jobs.svelte';
   import { dups } from '#lib/dups.svelte';
+  import { devices } from '#lib/devices.svelte';
   import { onMount } from 'svelte';
-  onMount(() => { void jobs.init(); void dups.load(); });
+  onMount(() => { void jobs.init(); void dups.load(); void devices.init(); });
   // a finished import or scan can change what is waiting for review
   $effect(() => { if (jobs.revision) void dups.load(); });
   let { children } = $props();
