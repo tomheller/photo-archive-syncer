@@ -9,7 +9,7 @@ export type Granularity = 'year' | 'month' | 'day';
 export type Filter = {
   favoritesOnly?: boolean; kind?: 'photo' | 'video'; hasLocation?: boolean;
   trashed?: boolean; hideWhatsapp?: boolean; sourceId?: number; stackDuplicates?: boolean;
-  tripId?: number; hideInferred?: boolean;
+  tripId?: number; hideInferred?: boolean; chatId?: number; unsorted?: boolean;
 };
 export type SourceInfo = { id: number; kind: string; name: string; items: number };
 export type TrashStats = { count: number; bytes: number };
@@ -21,6 +21,8 @@ export type Item = {
   stackId?: number | null; stackCount?: number;
   /** In a trip view: attached by date only, no location of its own. */
   inferred?: boolean;
+  /** Has a copy from a WhatsApp folder, and the chat it belongs to if known. */
+  whatsapp?: boolean; chat?: string | null;
   /** Browser-only placeholder fill (mock data). */
   bg?: string;
 };
@@ -28,7 +30,7 @@ export type Detail = {
   id: number; kind: 'photo' | 'video'; path: string; sizeBytes: number; width: number | null; height: number | null;
   durationMs: number | null; takenAtUtc: number; utcOffsetMin: number; takenAtSource: string;
   lat: number | null; lon: number | null; cameraMake: string | null; cameraModel: string | null; favorite: boolean;
-  occurrences: { sourceKind: string; sourceName: string; sourcePath: string }[];
+  occurrences: { sourceKind: string; sourceName: string; sourcePath: string; chat?: string | null; whatsapp?: boolean }[];
   trip?: { id: number; name: string } | null;
 };
 export type Summary = {
@@ -64,6 +66,10 @@ export type SyncSummary = Summary & { roots: { label: string; path: string; file
 export type InboxItem = { name: string; kind: 'zip' | 'folder'; size: number; mtime: number; ready: boolean; imported: boolean };
 export type TakeoutStatus = { inbox: string; exists: boolean; autoImport: boolean; items: InboxItem[]; lastImportAt: number | null; itemsImported: number };
 export type TakeoutSummary = Summary & { archives: number; withSidecar: number; withoutSidecar: number; skippedTrash: number; favorites: number };
+
+export type ChatCard = { id: number; name: string; alias: string | null; isGroup: boolean; items: number; latestUtc: number | null; coverId: number | null; phones: string[] };
+export type ChatsOverview = { chats: ChatCard[]; unsorted: { items: number; covers: number[] }; whatsappItems: number };
+export type ResolveSummary = { matched: number; matchedByName: number; ambiguous: number; stillUnsorted: number; chatsCreated: number; backupModified: number | null };
 
 export type Tier = 'exact' | 'very' | 'similar';
 export type DupMember = {
@@ -123,10 +129,24 @@ export const takeoutSetInbox = (path: string) => invoke<void>('takeout_set_inbox
 export const takeoutSetAuto = (on: boolean) => invoke<void>('takeout_set_auto', { on });
 export const takeoutImport = () => invoke<number>('takeout_import');
 export const onTakeoutChanged = (cb: () => void): Promise<UnlistenFn> => listen('takeout-changed', () => cb());
+export const chatsOverview = () => invoke<ChatsOverview>('chats_overview');
+export const chatGet = (id: number) => invoke<ChatCard>('chat_get', { id });
+export const chatCreate = (name: string, isGroup: boolean) => invoke<number>('chat_create', { name, isGroup });
+export const chatSetAlias = (id: number, alias: string) => invoke<void>('chat_set_alias', { id, alias });
+export const chatsAssign = (assetIds: number[], chatId: number) => invoke<number>('chats_assign', { assetIds, chatId });
+export const chatsUnassign = (assetIds: number[]) => invoke<number>('chats_unassign', { assetIds });
+export const chatsMerge = (ids: number[]) => invoke<number>('chats_merge', { ids });
+export const chatDelete = (id: number) => invoke<void>('chat_delete', { id });
+export const chatsResolve = (sourceId: number, dbPath: string) => invoke<ResolveSummary>('chats_resolve', { sourceId, dbPath });
 export const libraryInfo = () => invoke<{ path: string; items: number }>('library_info');
 export const importFolder = (path: string) => invoke<number>('import_folder', { path });
 export const cancelJob = (id: number) => invoke<boolean>('cancel_job', { id });
 export const onJobProgress = (cb: (e: JobEvent) => void): Promise<UnlistenFn> => listen<JobEvent>('job-progress', (e) => cb(e.payload));
+
+export async function pickDatabase(): Promise<string | null> {
+  const r = await open({ directory: false, multiple: false, title: 'Choose the decrypted WhatsApp database', filters: [{ name: 'WhatsApp database', extensions: ['db'] }] });
+  return typeof r === 'string' ? r : null;
+}
 
 export async function pickFolder(): Promise<string | null> {
   const r = await open({ directory: true, multiple: false, title: 'Import photos from folder' });

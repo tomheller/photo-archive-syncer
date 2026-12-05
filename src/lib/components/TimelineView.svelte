@@ -8,6 +8,7 @@
   import ConfirmDialog from './ConfirmDialog.svelte';
   import TripCover from './TripCover.svelte';
   import TripPicker from './TripPicker.svelte';
+  import ChatPicker from './ChatPicker.svelte';
   import { goto } from '$app/navigation';
   import { ui, type Zoom } from '#lib/ui.svelte';
   import { jobs } from '#lib/jobs.svelte';
@@ -15,12 +16,15 @@
   import { toasts } from '#lib/toasts.svelte';
   import { fmtBytes, dateRange, tripDayLabel } from '#lib/format';
   import { trips } from '#lib/trips';
-  import { inTauri, type Filter, type TripDetail } from '#lib/api';
+  import { chats } from '#lib/chats';
+  import { inTauri, type Filter, type TripDetail, type ChatCard } from '#lib/api';
 
   // One component serves Library, Favorites, Trash and a single Trip: they are the same grid under different filters (plan 6.2).
-  let { mode, tripId }: { mode: 'library' | 'favorites' | 'trash' | 'trip'; tripId?: number } = $props();
+  let { mode, tripId, chatId }: { mode: 'library' | 'favorites' | 'trash' | 'trip' | 'chat'; tripId?: number; chatId?: number } = $props();
   const trashView = $derived(mode === 'trash');
   const tripView = $derived(mode === 'trip');
+  const chatView = $derived(mode === 'chat');
+  const unsortedView = $derived(chatView && chatId === undefined);
   // A trip is read by day, whatever the Library zoom is.
   const zoomLevel = $derived<Zoom>(tripView ? 'day' : ui.zoom);
 
@@ -40,6 +44,57 @@
   let viewerIndex = $state<number | null>(null);
   let filterOpen = $state(false);
   let confirm = $state<{ ids: number[] | null; count: number; bytes: number } | null>(null);
+
+  // ---- chat state ----
+  let chat = $state<ChatCard | null>(null);
+  let chatPicker = $state<null | { kind: 'assign'; ids: number[] } | { kind: 'merge' }>(null);
+  let chatRenaming = $state(false);
+  let chatDraft = $state('');
+  let confirmChat = $state(false);
+  async function loadChat() {
+    if (!chatView || chatId === undefined) return;
+    try { chat = await chats.get(chatId); } catch { chat = null; void goto('/chats'); }
+  }
+  $effect(() => { if (chatView) untrack(() => void loadChat()); });
+  async function saveChatName() {
+    if (!chatRenaming) return;
+    const name = chatDraft.trim();
+    chatRenaming = false;
+    if (!chat || !name || name === chat.name) return;
+    await guard(async () => { await chats.setAlias(chat!.id, name); await loadChat(); });
+  }
+  async function pickChat(target: number) {
+    const p = chatPicker;
+    chatPicker = null;
+    if (!p) return;
+    if (p.kind === 'assign') {
+      await guard(async () => {
+        const moved = await chats.assign(p.ids, target);
+        selected.clear(); ui.selectMode = false;
+        toasts.show(moved ? `Filed ${plural(moved, 'item')} in the chat` : 'Only WhatsApp items can be filed in a chat.', moved ? { actionLabel: 'View', action: () => void goto(`/chats/${target}`) } : undefined);
+        if (chatView) { await loadChat(); await library.reload(); }
+      });
+    } else if (chat) {
+      await guard(async () => {
+        const keep = await chats.merge([chat!.id, target]);
+        toasts.show('Chats merged');
+        if (keep !== chat!.id) void goto(`/chats/${keep}`); else { await loadChat(); await library.reload(); }
+      });
+    }
+  }
+  async function unfile(ids: number[]) {
+    await guard(async () => {
+      await chats.unassign(ids);
+      selected.clear(); ui.selectMode = false;
+      toasts.show(`Moved ${plural(ids.length, 'item')} to Unsorted`);
+      await loadChat(); await library.reload();
+    });
+  }
+  async function deleteChat() {
+    confirmChat = false;
+    if (!chat) return;
+    await guard(async () => { await chats.remove(chat!.id); toasts.show('Chat deleted. Its items are in Unsorted and still in your library.'); void goto('/chats'); });
+  }
 
   // ---- trip state ----
   let trip = $state<TripDetail | null>(null);
@@ -124,7 +179,9 @@
   }
 
   const filter = $derived<Filter>(
-    tripView
+    chatView
+      ? { chatId, unsorted: unsortedView || undefined, kind: ui.filter.kind }
+      : tripView
       ? { tripId: trip?.id ?? -1, hideInferred: hideInferred || undefined, kind: ui.filter.kind }
       : trashView
       ? { trashed: true, kind: ui.filter.kind }
@@ -224,10 +281,11 @@
     if (viewerIndex !== null && viewerIndex >= library.total) viewerIndex = library.total ? library.total - 1 : null;
   }
 
-  const title = $derived(mode === 'favorites' ? 'Favorites' : mode === 'trash' ? 'Trash' : mode === 'trip' ? (trip?.name ?? 'Trip') : 'Library');
+  const title = $derived(mode === 'favorites' ? 'Favorites' : mode === 'trash' ? 'Trash' : mode === 'trip' ? (trip?.name ?? 'Trip') : chatView ? (unsortedView ? 'Unsorted' : (chat?.name ?? 'Chat')) : 'Library');
   const oneSelectedId = $derived(selected.size === 1 ? [...selected][0] : null);
   const emptyCopy = $derived(
-    tripView ? { h: hideInferred ? 'Nothing left once inferred items are hidden' : 'This trip is empty', p: hideInferred ? 'Turn off “Hide inferred” to see them.' : 'Items you remove from a trip stay in your library.' }
+    chatView ? { h: unsortedView ? 'Nothing unsorted' : 'This chat is empty', p: unsortedView ? 'Every WhatsApp item is in a chat.' : 'Select WhatsApp items in the library and use Assign to chat.' }
+    : tripView ? { h: hideInferred ? 'Nothing left once inferred items are hidden' : 'This trip is empty', p: hideInferred ? 'Turn off “Hide inferred” to see them.' : 'Items you remove from a trip stay in your library.' }
     : mode === 'trash' ? { h: 'Trash is empty', p: 'Items you move to Trash wait here for 30 days before they are removed.' }
     : mode === 'favorites' ? { h: 'No favorites yet', p: 'Press F on a photo, or click the heart on a tile, to keep it here.' }
     : ui.activeFilters ? { h: 'Nothing matches these filters', p: 'Try removing a filter to see more.' }
@@ -247,11 +305,15 @@
       <button class="btn out-d" onclick={() => askDelete([...selected])}><Icon name="trash" />Delete permanently…</button>
     {:else}
       <button class="btn" onclick={favoriteSelection}><Icon name="heart" />Favorite</button>
-      {#if tripView}
+      {#if chatView}
+        <button class="btn" onclick={() => (chatPicker = { kind: 'assign', ids: [...selected] })}>Move to chat…</button>
+        {#if !unsortedView}<button class="btn" onclick={() => unfile([...selected])}>Remove from chat</button>{/if}
+      {:else if tripView}
         {#if oneSelectedId !== null}<button class="btn" onclick={() => setCover(oneSelectedId!)}>Set as cover</button>{/if}
         <button class="btn" onclick={() => removeFromTrip([...selected])}>Remove from trip</button>
       {:else}
         <button class="btn" onclick={() => (picker = { kind: 'add', ids: [...selected] })}><Icon name="map" />Add to trip…</button>
+        <button class="btn" onclick={() => (chatPicker = { kind: 'assign', ids: [...selected] })}><Icon name="chat" />Assign chat…</button>
       {/if}
       <button class="btn" onclick={() => trash([...selected])}><Icon name="trash" />Move to Trash</button>
     {/if}
@@ -259,7 +321,18 @@
   </header>
 {:else}
   <header class="top">
-    {#if tripView}
+    {#if chatView}
+      <a class="btn icon ghost" href="/chats" aria-label="Back to chats"><svg class="i" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg></a>
+      <div class="ttl">
+        <a class="dim crumb" href="/chats">Chats</a><span class="faint">/</span>
+        {#if chatRenaming}
+          <!-- svelte-ignore a11y_autofocus -->
+          <input class="rn h15" bind:value={chatDraft} aria-label="Chat name" autofocus onblur={saveChatName}
+            onkeydown={(e) => { if (e.key === 'Enter') void saveChatName(); else if (e.key === 'Escape') { chatRenaming = false; } }} />
+        {:else}<h1 class="h15">{title}</h1>{/if}
+        <span class="dim t12">{n(library.total)} {library.total === 1 ? 'item' : 'items'}</span>
+      </div>
+    {:else if tripView}
       <a class="btn icon ghost" href="/trips" aria-label="Back to trips"><svg class="i" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg></a>
       <div class="ttl"><a class="dim crumb" href="/trips">Trips</a><span class="faint">/</span><h1 class="h15">{title}</h1><span class="dim t12">{n(library.total)} {library.total === 1 ? 'item' : 'items'}</span></div>
     {:else}
@@ -275,7 +348,13 @@
     {:else if inTauri && mode === 'library'}
       <button class="btn" onclick={() => jobs.importFolder()} disabled={jobs.current?.state === 'running'}>Import folder…</button>
     {/if}
-    {#if tripView}
+    {#if chatView}
+      {#if chat}
+        <button class="btn" onclick={() => { chatDraft = chat!.name; chatRenaming = true; }}>Rename</button>
+        <button class="btn" onclick={() => (chatPicker = { kind: 'merge' })}>Merge with…</button>
+        <button class="btn out-d" onclick={() => (confirmChat = true)}>Delete chat…</button>
+      {/if}
+    {:else if tripView}
       {#if trip && trip.inferred > 0}
         <button class="btn" class:on={hideInferred} aria-pressed={hideInferred} title="Items placed in this trip by their date, without a location of their own" onclick={() => (hideInferred = !hideInferred)}>
           <Icon name="filter" />Hide inferred<span class="chip" style="height:18px;padding:0 6px;font-size:11px">{n(trip.inferred)}</span>
@@ -381,6 +460,21 @@
     onconfirm={reallyDelete}
     oncancel={() => (confirm = null)}
   />
+{/if}
+
+{#if chatPicker}
+  <ChatPicker
+    title={chatPicker.kind === 'assign' ? `Move ${plural(chatPicker.ids.length, 'item')} to a chat` : 'Merge with another chat'}
+    hint={chatPicker.kind === 'assign' ? 'Only WhatsApp items can be filed in a chat.' : 'Everything goes into the chat you pick, which keeps its name.'}
+    exclude={chatPicker.kind === 'merge' ? chat?.id : undefined}
+    allowNew={chatPicker.kind === 'assign'}
+    onpick={pickChat}
+    oncancel={() => (chatPicker = null)}
+  />
+{/if}
+
+{#if confirmChat}
+  <ConfirmDialog title="Delete this chat?" body="Its items move to Unsorted. Nothing is removed from your library." confirmLabel="Delete chat" danger onconfirm={deleteChat} oncancel={() => (confirmChat = false)} />
 {/if}
 
 {#if picker}

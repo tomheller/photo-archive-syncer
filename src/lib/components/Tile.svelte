@@ -5,8 +5,7 @@
 
   type Props = { item?: Item; index: number; x: number; y: number; size: number; selected?: boolean; focused?: boolean; showWa?: boolean };
   let { item, index, x, y, size, selected = false, focused = false, showWa = true }: Props = $props();
-  // Chat attribution arrives with M7; the badge is wired for it.
-  const wa = $derived(false && showWa);
+  const wa = $derived(!!item?.whatsapp && showWa);
   // An entry that stands for several possible duplicates is drawn as a small pile, with the copy count on it.
   const stack = $derived(item?.stackId != null && (item.stackCount ?? 0) >= 2);
 </script>
@@ -35,7 +34,7 @@
       {/if}
       <span class="tr" data-act="favorite" title={item.favorite ? 'Remove from favorites' : 'Add to favorites'}><Icon name="heart" filled={item.favorite} /></span>
       <div class="bl">
-        {#if wa}<span class="wab" title="WhatsApp"><Icon name="chat" /><u></u></span>{/if}
+        {#if wa}<span class="wab" title={item.chat ? `WhatsApp · ${item.chat}` : 'WhatsApp · no chat yet'}><Icon name="chat" /><u></u></span>{/if}
         {#if item.favorite}<span class="hrt"><Icon name="heart" filled /></span>{/if}
       </div>
       {#if stack || item.kind === 'video'}

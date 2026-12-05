@@ -2,6 +2,7 @@
 import type { Item, Section, Granularity, Filter } from '#lib/api';
 import { stacks, links } from '#lib/mock/links';
 import { tripState } from '#lib/mock/tripstate';
+import { chatState } from '#lib/mock/chatstate';
 
 const N = 50_000;
 const hash = (i: number) => { let h = (i + 1) * 2654435761 >>> 0; h ^= h >>> 15; h = Math.imul(h, 2246822519) >>> 0; return (h ^ (h >>> 13)) >>> 0; };
@@ -32,7 +33,7 @@ function isVideo(i: number) { return hash(i) % 17 === 0; }
 
 /** Mock indexes matching the filter, newest first (= ascending index, the list is generated newest-first). */
 function matching(f: Filter): number[] {
-  const key = JSON.stringify([f, favs.size, trashed.size, links.version, f.tripId !== undefined ? tripState.version : 0]);
+  const key = JSON.stringify([f, favs.size, trashed.size, links.version, f.tripId !== undefined ? tripState.version : 0, chatState.version]);
   if (key === orderKey) return order;
   // Other copies of an open duplicate group fold into the stack, while its recommended copy is still around.
   const folded = new Set<number>();
@@ -45,6 +46,9 @@ function matching(f: Filter): number[] {
     if (trip && (!trip.members.has(i) || (f.hideInferred && tripState.inferred(i)))) continue;
     if (!!f.trashed !== trashed.has(i)) continue;
     if (f.favoritesOnly && !favs.has(i)) continue;
+    if (f.hideWhatsapp && chatState.isWa(i)) continue;
+    if (f.chatId !== undefined && chatState.chatOf(i) !== f.chatId) continue;
+    if (f.unsorted && !(chatState.isWa(i) && chatState.chatOf(i) === null)) continue;
     if (f.kind && (f.kind === 'video') !== isVideo(i)) continue;
     if (f.hasLocation) continue; // the mock has no GPS
     out.push(i);
@@ -73,6 +77,12 @@ export function dayOf(i: number): Day {
   return days[lo];
 }
 
+function chatNameOf(i: number): string | null {
+  const c = chatState.chatOf(i);
+  const chat = c === null ? undefined : chatState.get(c);
+  return chat ? (chat.alias ?? chat.name) : null;
+}
+
 export function mockItem(i: number): Item {
   const h = hash(i), hue = h % 360, d = dayOf(i);
   const a = `hsl(${hue} 30% ${20 + (h >> 8) % 26}%)`, b = `hsl(${(hue + 35) % 360} 38% ${40 + (h >> 12) % 28}%)`, c = `hsl(${(hue + 190) % 360} 28% ${10 + (h >> 16) % 16}%)`;
@@ -80,7 +90,7 @@ export function mockItem(i: number): Item {
     `radial-gradient(circle at 32% 36%,${b},${a} 42%,${c})`, `linear-gradient(200deg,${a},${b} 46%,${c} 46%,${a})`][i % 4];
   const video = isVideo(i);
   return { id: i + 1, kind: video ? 'video' : 'photo', favorite: favs.has(i), hasThumb: false, width: 4032, height: 3024,
-    durationMs: video ? 8000 + (h % 50000) : null, takenAtUtc: d.midnight + 9 * 3600 + (i - d.start) * 600, utcOffsetMin: 0, bg, inferred: tripState.inferred(i) };
+    durationMs: video ? 8000 + (h % 50000) : null, takenAtUtc: d.midnight + 9 * 3600 + (i - d.start) * 600, utcOffsetMin: 0, bg, inferred: tripState.inferred(i), whatsapp: chatState.isWa(i), chat: chatNameOf(i) };
 }
 
 export function mockItems(offset: number, limit: number, f: Filter = {}): Item[] {

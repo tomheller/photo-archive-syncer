@@ -1,0 +1,68 @@
+# Follow-up plan
+
+Everything deliberately left out of M0–M7, with why and what "done" looks like. Items are grouped by area and ordered roughly by how much they block real use. The milestone plan is in `IMPLEMENTATION_PLAN.md`.
+
+**Verification status in one line:** M5 (trips), M6 (ADB sync), M6b (Takeout) and M7 (chats) are tested with Rust unit tests, synthetic fixtures and the browser mock layer. None has run against a real phone, a real Takeout export, a real WhatsApp database or a real library inside the desktop app. Treat the first real run as part of each item below.
+
+## 1. WhatsApp chats (M7 leftovers)
+
+The resolver (`whatsapp.rs`) reads a **decrypted** `msgstore.db` that the user supplies. Everything around getting that file is missing.
+
+| # | Item | Why it was left out | Done when |
+|---|---|---|---|
+| 1.1 | Native crypt15 decryption | Needs the 64-hex-digit backup key and a vetted AES-GCM implementation. Rolling it unreviewed is risky; today the user decrypts with an external tool. | `msgstore.db.crypt15` + key → temp decrypted DB, deleted after resolving. Fixture test with a known-good file. |
+| 1.2 | Key handling via 1Password (`op read`) | `op` is not installed on this machine (nor is `rclone`). Nothing to test against. | Per-phone `op://` reference in Settings, a Test button, errors that say "locked" vs "not found". Key never written to disk or logs. |
+| 1.3 | Auto-pull `msgstore.db.crypt15` over ADB at sync time | Depends on 1.1/1.2 and on real-device paths (`/sdcard/Android/media/com.whatsapp/WhatsApp/Databases/`). | Sync pulls the newest backup, resolves, reports "N items matched". |
+| 1.4 | Pre-sync strip on device cards: key available? backup age? | Depends on 1.2/1.3. | Card shows both facts before sync starts and warns when the backup is older than the newest media. |
+| 1.5 | "Re-resolve chats" job after sync, or once 1Password unlocks | Single job runner; resolve is currently a manual dialog. | Runs automatically, never blocks sync, safe to repeat. |
+| 1.6 | Contact-name lookup on a real device | `Adb::contacts()` parses `content query` output from memory of the format; unverified. | Checked on two phones; format drift covered by a fixture. |
+| 1.7 | Schema coverage: WhatsApp Business, older `msgstore` layouts | The resolver assumes modern `message_media` → `message` → `chat` → `jid`. | Resolver detects the layout and fails with a clear message, or handles Business (`com.whatsapp.w4b`) and the pre-2022 schema. |
+| 1.8 | Attribution accuracy on a real backup | The plan's ≥95% target (plan 4.2) can only be measured on real data. | Number recorded in this file with the dataset size. |
+| 1.9 | Chat rules for Unsorted (e.g. "everything from folder X goes to chat Y") | Nice-to-have; manual "Move to chat" and merge exist. | Rules UI plus a re-run that never overrides manual choices. |
+| 1.10 | Sidebar badge for Unsorted count | Cosmetic. | Badge on Chats when Unsorted > 0. |
+| 1.11 | Chat avatars / member lists | Not in the data we read. | Only if a use appears. |
+
+## 2. Phone sync and devices (M6)
+
+- Concurrent syncs of two phones. The runner does one job at a time, so the second phone waits.
+- Real-device ADB checks: authorization prompts, USB drop mid-copy, resuming a partial pull, very large videos.
+- MTP fallback for phones without USB debugging (plan M8).
+- Permanently deleted files re-importing on the next sync. Needs a "seen and removed" ledger so deletion sticks.
+
+## 3. Google Takeout (M6b)
+
+- Verification against a real export: sidecar JSON naming variants, edited (`-edited`) files, albums, locale-specific file names.
+- Takeout schedule renewal date: the schedule expires and needs a reminder.
+- Explicit edited ↔ original linking (today it relies on dedupe).
+- Motion-photo attachment: pair the embedded video with its still.
+- Archive-folder decision: whether the Takeout "Archive" folder should land in the library.
+
+## 4. Library, media, dedupe
+
+- HEIC thumbnails (the `image` crate cannot decode them; needs libheif or a system decoder).
+- ffmpeg bundling for video thumbnails and probing; currently expected on PATH.
+- Thumbnails are JPEG, not WebP as the plan specifies. Switch if size matters.
+- Video dedupe (perceptual, by sampled frames). Today only exact matches are detected.
+- Duplicates overview needs virtualisation for very large counts.
+- Dedupe accuracy corpus: labelled pairs to tune thresholds.
+- Justified-rows grid (design shows it; the app uses a fixed-column grid).
+
+## 5. Trips (M5)
+
+- Map pin picker for the home location (today: numeric entry).
+- Trip search and a manual "New trip" button.
+- Real-library check of the 50 km / 36 h defaults.
+
+## 6. App shell and release (M8)
+
+- Settings page (still a placeholder): library location, trip rules, WhatsApp key references, theme.
+- Command palette.
+- First-run onboarding.
+- Packaging and signing (AppImage/deb first), auto-update decision.
+- Sidecar exports and `library.json` rescan so the library can be rebuilt without the database.
+
+## 7. Testing
+
+- Playwright end-to-end tests for the core flows (import, favorite, trash, trip, chat assign).
+- Performance benchmarks on a 50k-item library: scroll, filter, scan time. Targets are in plan section 8.
+- Run the desktop app (`npm run tauri dev`) against a real folder; all UI verification so far was in the browser with mock data.
