@@ -36,6 +36,9 @@
     editing = null;
     if (draft.trim() && draft.trim() !== d.name) await devices.rename(id, draft);
   }
+  const dateOf = (t: number) => new Date(t * 1000).toLocaleDateString('en-CA'); // YYYY-MM-DD, also what <input type=date> wants
+  const fromDate = (v: string) => (v ? Math.floor(new Date(v + 'T00:00:00').getTime() / 1000) : null);
+  const human = (t: number) => new Date(t * 1000).toLocaleDateString('en', { day: 'numeric', month: 'short', year: 'numeric' });
   const syncable = $derived(devices.ready.filter((d) => d.sourceId !== null));
 </script>
 
@@ -130,11 +133,18 @@
                 <div class="cr err"><Icon name="phone" /><span>{out.error}</span></div>
               {:else if s}
                 <div class="fx g16" style="padding:12px 0 2px;border-top:1px solid var(--border)">
+                  {#if s.skippedOlder}<div class="stat"><b>{n(s.skippedOlder)}</b><span class="t12 dim">older, left alone</span></div>{/if}
                   <div class="stat"><b>{n(s.newAssets)}</b><span class="t12 dim">new</span></div>
                   <div class="stat"><b>{n(s.alreadyInLibrary)}</b><span class="t12 dim">already in library</span></div>
                   <div class="stat"><b>{n(s.skippedUnchanged)}</b><span class="t12 dim">unchanged</span></div>
                 </div>
                 {#if s.failed}<div class="cr warn"><Icon name="phone" /><span>{plural(s.failed, 'file')} could not be copied. Run the sync again to retry them.</span></div>{/if}
+                {#if s.whatsappDb}
+                  <div class="cr"><Icon name="phone" /><span>
+                    WhatsApp database {s.whatsappDb.pulled ? 'copied from the phone' : 'is up to date'} (backup from {human(s.whatsappDb.remoteMtime)}).
+                    <a href="/chats">Match chats</a> to sort the new WhatsApp items.
+                  </span></div>
+                {/if}
                 {#each (s.roots ?? []).filter((r) => r.missing) as r (r.path)}
                   <div class="cr"><Icon name="phone" /><span>{r.label}: this folder does not exist on the phone, so it was skipped.</span></div>
                 {/each}
@@ -148,7 +158,21 @@
                 <button class="btn pri lg" disabled={d.state !== 'ready' || devices.syncing || !d.roots.some((r) => r.enabled)} onclick={() => d.sourceId !== null && devices.sync(d.sourceId)}>
                   <svg class="i" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14-4L4 9M4 4v5h5M4 13a8 8 0 0 0 14 4l2-2M20 20v-5h-5" /></svg>Sync this phone
                 </button>
-                <span class="t12 dim">{d.state !== 'ready' ? 'Connect the phone to sync.' : !d.roots.some((r) => r.enabled) ? 'Choose at least one folder.' : d.lastSyncAt ? 'Only new files are copied.' : 'The first sync can take a while.'}</span>
+                <span class="t12 dim">{d.state !== 'ready' ? 'Connect the phone to sync.' : !d.roots.some((r) => r.enabled) ? 'Choose at least one folder.' : d.lastSyncAt ? 'Only files newer than the last sync are looked at.' : d.since ? `Only files from ${human(d.since)} on.` : 'The first sync can take a while.'}</span>
+              </div>
+              <div class="fx ai wrap g8 t12 dim">
+                <label class="fx ai g8">Only files newer than
+                  <input type="date" class="nm" value={d.since ? dateOf(d.since) : ''} disabled={devices.syncing}
+                    onchange={(e) => d.sourceId !== null && devices.setSince(d.sourceId, fromDate(e.currentTarget.value))} />
+                </label>
+                {#if !d.since && d.suggestedSince}
+                  <button class="btn sm" disabled={devices.syncing} title="The newest WhatsApp file already in the library"
+                    onclick={() => d.sourceId !== null && devices.setSince(d.sourceId, d.suggestedSince!)}>Use {human(d.suggestedSince)}</button>
+                {/if}
+                {#if d.since || d.lastSyncAt}
+                  <button class="btn sm" disabled={d.state !== 'ready' || devices.syncing} title="Ignore the date and the last sync; files already in the library are still skipped"
+                    onclick={() => d.sourceId !== null && devices.sync(d.sourceId, true)}>Sync everything</button>
+                {/if}
               </div>
             {/if}
           {/if}

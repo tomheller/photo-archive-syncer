@@ -82,3 +82,11 @@ Cancel used to be noticed only between batches of 64 files (about 30 s in a debu
 - Playwright end-to-end tests for the core flows (import, favorite, trash, trip, chat assign).
 - Performance benchmarks on a 50k-item library: scroll, filter, scan time. Targets are in plan section 8.
 - Run the desktop app (`npm run tauri dev`) against a real folder; all UI verification so far was in the browser with mock data.
+
+## 7. Incremental phone sync and WhatsApp database pull (done)
+
+- Phone sync only looks at files newer than a cutoff: the later of the user's "only files newer than" date (per phone, `Profile.since`) and the last finished sync minus a 3-day margin. "Sync everything" ignores both (files already in the library are still stat-skipped). The summary reports `skippedOlder` and `cutoff`.
+- The device card suggests the newest WhatsApp item already in the library as the date (useful when old media came from Takeout or a hand-copied folder).
+- At the end of a sync that includes a WhatsApp folder, the newest `msgstore*.crypt12/14/15` from `Android/media/com.whatsapp/WhatsApp/Databases` (or the legacy `/sdcard/WhatsApp/Databases`) is pulled to `<library>/whatsapp/<source_id>/` (skipped when name, size and mtime are unchanged). Failure here never fails the sync.
+- "Match chats from a WhatsApp backup" pre-fills that copy for the chosen phone (`wa_backup_path`).
+- Left out: resolving chats automatically after a sync (it would need the key; `op` must never be called unprompted). Only possible when the key is stored/cached; not wired.

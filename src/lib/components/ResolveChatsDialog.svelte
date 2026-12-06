@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { devices } from '#lib/devices.svelte';
   import { chats } from '#lib/chats';
-  import { inTauri, pickDatabase, pickContacts, type KeyCheck, type ResolveSummary } from '#lib/api';
+  import { inTauri, pickDatabase, pickContacts, waBackupPath, type KeyCheck, type ResolveSummary } from '#lib/api';
 
   let { oncancel, ondone }: { oncancel: () => void; ondone: () => void } = $props();
   // null = not tied to a phone (a backup file copied over by hand).
@@ -26,10 +26,17 @@
   const base = (p: string) => p.split('/').pop() ?? p;
 
   onMount(() => { void devices.load().then(() => { if (sourceId === null && phones.length) sourceId = phones[0].sourceId; }); });
+  // A phone that has been synced already has its WhatsApp database here: nothing to pick.
+  let pulledFrom = $state<number | null>(null);
+  $effect(() => {
+    const id = sourceId;
+    if (!inTauri || id === null) return;
+    void waBackupPath(id).then((r) => { if (id !== sourceId || (backup !== null && pulledFrom === null)) return; if (r) { backup = r.localPath; pulledFrom = id; } else if (pulledFrom !== null) { backup = null; pulledFrom = null; } });
+  });
   // Each phone remembers its own reference.
   $effect(() => { const id = sourceId; void chats.keyGet(id).then((k) => { if (id === sourceId) { reference = savedRef = k.reference ?? ''; remember = savedRemember = k.remember; stored = k.stored; test = null; } }); });
 
-  async function chooseBackup() { const p = await pickDatabase(); if (p) backup = p; }
+  async function chooseBackup() { const p = await pickDatabase(); if (p) { backup = p; pulledFrom = null; } }
   async function chooseContacts() { const p = await pickContacts(); if (p) contacts = p; }
   async function runTest() {
     testing = true; test = null;
@@ -72,7 +79,7 @@
       {/if}
 
       <label class="t12 dim lbl" for="rc-db">Backup file</label>
-      <div class="fx ai g8"><span id="rc-db" class="grow path">{backup ? base(backup) : 'None chosen'}</span><button class="btn sm" onclick={chooseBackup}>Choose…</button></div>
+      <div class="fx ai g8"><span id="rc-db" class="grow path">{backup ? base(backup) : 'None chosen'}{#if pulledFrom !== null} <span class="faint">· copied from the phone</span>{/if}</span><button class="btn sm" onclick={chooseBackup}>Choose…</button></div>
       <div class="faint t12">msgstore.db.crypt15, or an already decrypted .db</div>
 
       {#if !plainDb}

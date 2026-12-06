@@ -30,6 +30,9 @@ pub struct Root {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Profile {
     pub roots: Vec<Root>,
+    /// Ignore files on the phone older than this (unix seconds). For a phone whose old media is already in the library.
+    #[serde(default)]
+    pub since: Option<i64>,
 }
 
 const WA_MODERN: &str = "/sdcard/Android/media/com.whatsapp/WhatsApp/Media";
@@ -52,7 +55,7 @@ pub fn default_profile(manufacturer: &str, sd_volumes: &[String]) -> Profile {
         roots.push(root(&format!("sd-dcim:{v}"), "SD card · DCIM", &format!("/storage/{v}/DCIM"), !google));
         roots.push(root(&format!("sd-pictures:{v}"), "SD card · Pictures", &format!("/storage/{v}/Pictures"), !google));
     }
-    Profile { roots }
+    Profile { roots, since: None }
 }
 
 /// Removable volumes show up in /storage as XXXX-XXXX volume ids.
@@ -174,6 +177,9 @@ impl DeviceConnector for Adb {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceInfo {
+    /// The user's "only newer than" date for this phone, and the newest WhatsApp file already in the library (a sensible suggestion).
+    pub since: Option<i64>,
+    pub suggested_since: Option<i64>,
     pub source_id: Option<i64>,
     pub serial: String,
     pub model: Option<String>,
@@ -201,17 +207,20 @@ pub fn list(conn: &Connection, found: &[Found]) -> Result<Vec<DeviceInfo>> {
     })?;
     for row in rows {
         let (id, name, serial, model, last, cfg, items, owner) = row?;
+        let cfg_since = cfg.clone();
         let serial = serial.unwrap_or_default();
         let state = found.iter().find(|f| f.serial == serial).map(|f| if f.state == "device" { "ready".to_string() } else { f.state.clone() }).unwrap_or_else(|| "disconnected".into());
         let roots = cfg.and_then(|c| serde_json::from_str::<Profile>(&c).ok()).map(|p| p.roots).unwrap_or_default();
-        out.push(DeviceInfo { source_id: Some(id), serial, model, name, owner, state, registered: true, last_sync_at: last, items, roots });
+        let since = cfg_since.and_then(|c| serde_json::from_str::<Profile>(&c).ok()).and_then(|p| p.since);
+        let suggested_since: Option<i64> = conn.query_row("SELECT max(source_mtime) FROM occurrences WHERE wa = 1", [], |r| r.get(0)).ok().flatten();
+        out.push(DeviceInfo { since, suggested_since, source_id: Some(id), serial, model, name, owner, state, registered: true, last_sync_at: last, items, roots });
     }
     for f in found {
         if out.iter().any(|d| d.serial == f.serial) {
             continue;
         }
         let state = if f.state == "device" { "ready".to_string() } else { f.state.clone() };
-        out.push(DeviceInfo { source_id: None, serial: f.serial.clone(), model: f.model.clone(), name: f.model.clone().unwrap_or_else(|| f.serial.clone()), owner: None, state, registered: false, last_sync_at: None, items: 0, roots: vec![] });
+        out.push(DeviceInfo { since: None, suggested_since: None, source_id: None, serial: f.serial.clone(), model: f.model.clone(), name: f.model.clone().unwrap_or_else(|| f.serial.clone()), owner: None, state, registered: false, last_sync_at: None, items: 0, roots: vec![] });
     }
     Ok(out)
 }
@@ -273,7 +282,9 @@ pub fn set_roots(conn: &Connection, id: i64, roots: Vec<Root>) -> Result<()> {
     if roots.iter().any(|r| !r.path.starts_with('/') || r.path.contains("..")) {
         bail!("Folders must be absolute paths on the phone.");
     }
-    conn.execute("UPDATE sources SET config_json = ?2 WHERE id = ?1 AND kind = 'phone'", params![id, serde_json::to_string(&Profile { roots })?])?;
+    let mut p: Profile = conn.query_row("SELECT config_json FROM sources WHERE id = ?1 AND kind = 'phone'", [id], |r| r.get::<_, Option<String>>(0))?.and_then(|c| serde_json::from_str(&c).ok()).unwrap_or_default();
+    p.roots = roots; // the user's date is kept
+    conn.execute("UPDATE sources SET config_json = ?2 WHERE id = ?1 AND kind = 'phone'", params![id, serde_json::to_string(&p)?])?;
     Ok(())
 }
 
@@ -299,6 +310,83 @@ pub struct SyncSummary {
     #[serde(flatten)]
     pub import: ingest::Summary,
     pub roots: Vec<RootResult>,
+    /// Files on the phone left alone because they are older than the cutoff (everything before the last sync, or the user's date).
+    pub skipped_older: usize,
+    pub cutoff: Option<i64>,
+    /// The WhatsApp message database, pulled after the media so it is as new as the media.
+    pub whatsapp_db: Option<WaDbReport>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WaDbReport {
+    pub name: String,
+    /// Where the pulled copy lives (still encrypted).
+    pub local_path: String,
+    /// When WhatsApp last wrote it: how old the chat information is.
+    pub remote_mtime: i64,
+    pub size: u64,
+    /// false when the copy from an earlier sync was already current.
+    pub pulled: bool,
+}
+
+const WA_DB_DIRS: [&str; 2] = ["/sdcard/Android/media/com.whatsapp/WhatsApp/Databases", "/sdcard/WhatsApp/Databases"];
+/// Files that overlap a recent sync are looked at again, in case a clock or a late copy put them just behind the line.
+const SYNC_MARGIN_SECS: i64 = 3 * 86400;
+
+fn is_wa_db_name(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with("msgstore") && (n.ends_with(".crypt15") || n.ends_with(".crypt14") || n.ends_with(".crypt12"))
+}
+
+/// Where a phone's pulled WhatsApp database is kept.
+pub fn wa_db_dir(library: &Path, source_id: i64) -> PathBuf {
+    library.join("whatsapp").join(source_id.to_string())
+}
+
+pub fn read_wa_db_report(library: &Path, source_id: i64) -> Option<WaDbReport> {
+    serde_json::from_slice(&std::fs::read(wa_db_dir(library, source_id).join("backup.json")).ok()?).ok().filter(|r: &WaDbReport| Path::new(&r.local_path).is_file())
+}
+
+/// Pull the newest WhatsApp backup file (`msgstore.db.crypt15`) from the phone, unless the copy we have is already current.
+/// Never fails the sync: a phone without WhatsApp, or without backups, simply has none.
+pub fn fetch_wa_database(dev: &dyn DeviceConnector, library: &Path, source_id: i64) -> Result<Option<WaDbReport>> {
+    let mut best: Option<RemoteFile> = None;
+    for d in WA_DB_DIRS {
+        if let Some(files) = dev.list_files(d)? {
+            for f in files {
+                if is_wa_db_name(f.path.rsplit('/').next().unwrap_or("")) && best.as_ref().is_none_or(|b| f.mtime > b.mtime) {
+                    best = Some(f);
+                }
+            }
+        }
+    }
+    let Some(f) = best else { return Ok(None) };
+    let name = f.path.rsplit('/').next().unwrap_or("msgstore.db.crypt15").to_string();
+    if let Some(have) = read_wa_db_report(library, source_id).filter(|r| r.name == name && r.remote_mtime == f.mtime && r.size == f.size) {
+        return Ok(Some(WaDbReport { pulled: false, ..have }));
+    }
+    let dir = wa_db_dir(library, source_id);
+    std::fs::create_dir_all(&dir)?;
+    let (dest, tmp) = (dir.join(&name), dir.join(format!("{name}.partial")));
+    dev.pull(&f.path, &tmp)?;
+    if std::fs::metadata(&tmp)?.len() != f.size {
+        let _ = std::fs::remove_file(&tmp);
+        bail!("the WhatsApp database changed while it was being copied; sync again");
+    }
+    std::fs::rename(&tmp, &dest)?;
+    let report = WaDbReport { name, local_path: dest.to_string_lossy().into_owned(), remote_mtime: f.mtime, size: f.size, pulled: true };
+    std::fs::write(dir.join("backup.json"), serde_json::to_vec(&report)?)?;
+    Ok(Some(report))
+}
+
+/// Remember the "only newer than" date. None clears it.
+pub fn set_since(conn: &Connection, id: i64, since: Option<i64>) -> Result<()> {
+    let cfg: Option<String> = conn.query_row("SELECT config_json FROM sources WHERE id = ?1 AND kind = 'phone'", [id], |r| r.get(0))?;
+    let mut p: Profile = cfg.and_then(|c| serde_json::from_str(&c).ok()).unwrap_or_default();
+    p.since = since;
+    conn.execute("UPDATE sources SET config_json = ?2 WHERE id = ?1", params![id, serde_json::to_string(&p)?])?;
+    Ok(())
 }
 
 /// Copy everything new from the phone's enabled folders into the library. Cheap when nothing changed: it lists files,
@@ -308,6 +396,7 @@ pub fn sync(
     library: &Path,
     source_id: i64,
     dev: &dyn DeviceConnector,
+    full: bool,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(ingest::Progress),
 ) -> Result<SyncSummary> {
@@ -330,10 +419,21 @@ pub fn sync(
     // Overlapping roots (e.g. a folder and its parent) must not list a file twice.
     files.sort_by(|a, b| a.path.cmp(&b.path));
     files.dedup_by(|a, b| a.path == b.path);
+    // Only what is newer: since the last finished sync (with a margin), or the user's own date, whichever is later.
+    // "Sync everything" ignores both.
+    let last: Option<i64> = conn.query_row("SELECT last_sync_at FROM sources WHERE id = ?1", [source_id], |r| r.get(0)).ok().flatten();
+    let cutoff = if full { None } else { [profile.since, last.map(|t| t - SYNC_MARGIN_SECS)].into_iter().flatten().max() };
+    let before = files.len();
+    if let Some(c) = cutoff {
+        files.retain(|f| f.mtime >= c);
+    }
+    let skipped_older = before - files.len();
     // Newest first, so an interrupted first sync has already brought in the recent photos.
     files.sort_by(|a, b| b.mtime.cmp(&a.mtime));
     let import = ingest::import_remote(conn, library, source_id, files, &|remote, dest| dev.pull(remote, dest), cancel, progress)?;
-    Ok(SyncSummary { import, roots })
+    // The chat database goes last so it is at least as new as the media; a problem here never fails the sync.
+    let whatsapp_db = if import.cancelled || !profile.roots.iter().any(|r| r.enabled && r.id.starts_with("whatsapp")) { None } else { fetch_wa_database(dev, library, source_id).ok().flatten() };
+    Ok(SyncSummary { import, roots, skipped_older, cutoff, whatsapp_db })
 }
 
 #[cfg(test)]
@@ -387,7 +487,7 @@ mod tests {
     }
 
     fn run(conn: &mut Connection, lib: &Path, id: i64, p: &FolderPhone) -> SyncSummary {
-        sync(conn, lib, id, p, &AtomicBool::new(false), &mut |_| {}).unwrap()
+        sync(conn, lib, id, p, false, &AtomicBool::new(false), &mut |_| {}).unwrap()
     }
 
     #[test]
@@ -478,7 +578,7 @@ mod tests {
         let mut conn = db::open_in_memory().unwrap();
         let id = phone(&conn, "Galaxy", "S1", "samsung");
         let cancel = AtomicBool::new(false);
-        let s = sync(&mut conn, lib.path(), id, &phone_fs, &cancel, &mut |p| {
+        let s = sync(&mut conn, lib.path(), id, &phone_fs, false, &cancel, &mut |p| {
             if p.done >= 32 {
                 cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             }
@@ -499,8 +599,74 @@ mod tests {
         let (dev, lib) = (TempDir::new().unwrap(), TempDir::new().unwrap());
         let mut conn = db::open_in_memory().unwrap();
         let id = phone(&conn, "Pixel", "P1", "google");
-        let err = sync(&mut conn, lib.path(), id, &FolderPhone { base: dev.path().into() }, &AtomicBool::new(false), &mut |_| {}).unwrap_err();
+        let err = sync(&mut conn, lib.path(), id, &FolderPhone { base: dev.path().into() }, false, &AtomicBool::new(false), &mut |_| {}).unwrap_err();
         assert!(err.to_string().contains("None of the chosen folders"));
+    }
+
+    fn aged(path: &Path, seed: u8, days_ago: u64) {
+        jpeg(path, seed);
+        let t = std::time::SystemTime::now() - std::time::Duration::from_secs(days_ago * 86400);
+        fs::File::options().write(true).open(path).unwrap().set_modified(t).unwrap();
+    }
+
+    #[test]
+    fn only_newer_files_are_synced() {
+        let (dev, lib) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        aged(&dev.path().join("sdcard/DCIM/Camera/old.jpg"), 1, 400);
+        aged(&dev.path().join("sdcard/DCIM/Camera/mid.jpg"), 2, 100);
+        aged(&dev.path().join("sdcard/DCIM/Camera/new.jpg"), 3, 1);
+        let p = FolderPhone { base: dev.path().into() };
+        let mut conn = db::open_in_memory().unwrap();
+        let id = phone(&conn, "Galaxy", "S1", "samsung");
+        // The user's date: nothing older than 200 days.
+        let since = (std::time::SystemTime::now() - std::time::Duration::from_secs(200 * 86400)).duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        set_since(&conn, id, Some(since)).unwrap();
+        assert_eq!(list(&conn, &[]).unwrap()[0].since, Some(since));
+        let s = run(&mut conn, lib.path(), id, &p);
+        assert_eq!((s.import.new_assets, s.skipped_older), (2, 1));
+        // After a finished sync the last-sync time (minus margin) takes over: the 100-day-old file is no longer looked at.
+        aged(&dev.path().join("sdcard/DCIM/Camera/later.jpg"), 4, 0);
+        let s = run(&mut conn, lib.path(), id, &p);
+        assert_eq!((s.import.new_assets, s.skipped_older), (1, 2), "old and mid are skipped; new is inside the margin and already known");
+        // "Sync everything" ignores both limits.
+        set_since(&conn, id, None).unwrap();
+        let s = sync(&mut conn, lib.path(), id, &p, true, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert_eq!((s.import.new_assets, s.skipped_older, s.cutoff), (1, 0, None));
+        assert_eq!(count(&conn, "assets"), 4);
+        // Choosing which folders to sync keeps the date.
+        set_since(&conn, id, Some(5)).unwrap();
+        set_roots(&conn, id, vec![root("x", "Camera", "/sdcard/DCIM/Camera", true)]).unwrap();
+        assert_eq!(list(&conn, &[]).unwrap()[0].since, Some(5));
+    }
+
+    #[test]
+    fn the_whatsapp_database_is_pulled_once_and_again_when_it_changes() {
+        let (dev, lib) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        aged(&dev.path().join("sdcard/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/IMG-20240101-WA0001.jpg"), 1, 1);
+        let dir = dev.path().join("sdcard/Android/media/com.whatsapp/WhatsApp/Databases");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("msgstore-2024-01-01.1.db.crypt14"), b"older").unwrap();
+        fs::write(dir.join("msgstore.db.crypt15"), b"current backup").unwrap();
+        fs::write(dir.join("wa.db.crypt15"), b"not the messages").unwrap();
+        let p = FolderPhone { base: dev.path().into() };
+        let mut conn = db::open_in_memory().unwrap();
+        let id = phone(&conn, "Pixel", "P1", "google");
+        let s = run(&mut conn, lib.path(), id, &p);
+        let r = s.whatsapp_db.expect("pulled");
+        assert!(r.pulled && r.name == "msgstore.db.crypt15" && r.size == 14);
+        assert_eq!(fs::read(&r.local_path).unwrap(), b"current backup");
+        assert_eq!(read_wa_db_report(lib.path(), id).unwrap().local_path, r.local_path);
+        // Unchanged on the phone: nothing is copied again.
+        let again = fetch_wa_database(&p, lib.path(), id).unwrap().unwrap();
+        assert!(!again.pulled);
+        // WhatsApp wrote a new backup.
+        fs::write(dir.join("msgstore.db.crypt15"), b"a newer, longer backup").unwrap();
+        let third = fetch_wa_database(&p, lib.path(), id).unwrap().unwrap();
+        assert!(third.pulled);
+        assert_eq!(fs::read(&third.local_path).unwrap(), b"a newer, longer backup");
+        // A phone with WhatsApp media switched off, or no backups, just has none.
+        let none = TempDir::new().unwrap();
+        assert!(fetch_wa_database(&FolderPhone { base: none.path().into() }, lib.path(), id).unwrap().is_none());
     }
 
     #[test]

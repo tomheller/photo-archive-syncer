@@ -58,12 +58,14 @@ export type DetectSummary = { trips: number; newTrips: number; homeFound: boolea
 
 export type DeviceRoot = { id: string; label: string; path: string; enabled: boolean };
 export type DeviceInfo = {
+  since: number | null; suggestedSince: number | null;
   sourceId: number | null; serial: string; model: string | null; name: string; owner: string | null;
   state: 'ready' | 'unauthorized' | 'offline' | 'disconnected' | string;
   registered: boolean; lastSyncAt: number | null; items: number; roots: DeviceRoot[];
 };
 export type DevicesView = { adb: string | null; devices: DeviceInfo[] };
-export type SyncSummary = Summary & { roots: { label: string; path: string; files: number; missing: boolean }[] };
+export type WaDbReport = { name: string; localPath: string; remoteMtime: number; size: number; pulled: boolean };
+export type SyncSummary = Summary & { roots: { label: string; path: string; files: number; missing: boolean }[]; skippedOlder: number; cutoff: number | null; whatsappDb: WaDbReport | null };
 
 export type InboxItem = { name: string; kind: 'zip' | 'folder'; size: number; mtime: number; ready: boolean; imported: boolean };
 export type TakeoutStatus = { inbox: string; exists: boolean; autoImport: boolean; items: InboxItem[]; lastImportAt: number | null; itemsImported: number };
@@ -125,7 +127,9 @@ export const deviceRegister = (serial: string, name: string) => invoke<number>('
 export const sourceSetOwner = (id: number, owner: string) => invoke<void>('source_set_owner', { id, owner });
 export const deviceRename = (id: number, name: string) => invoke<void>('device_rename', { id, name });
 export const deviceSetRoots = (id: number, roots: DeviceRoot[]) => invoke<void>('device_set_roots', { id, roots });
-export const deviceSync = (id: number) => invoke<number>('device_sync', { id });
+export const deviceSync = (id: number, full = false) => invoke<number>('device_sync', { id, full });
+export const deviceSetSince = (id: number, since: number | null) => invoke<void>('device_set_since', { id, since });
+export const waBackupPath = (id: number) => invoke<WaDbReport | null>('wa_backup_path', { id });
 export const onDevicesChanged = (cb: () => void): Promise<UnlistenFn> => listen('devices-changed', () => cb());
 export const takeoutStatus = () => invoke<TakeoutStatus>('takeout_status');
 export const takeoutSetInbox = (path: string) => invoke<void>('takeout_set_inbox', { path });

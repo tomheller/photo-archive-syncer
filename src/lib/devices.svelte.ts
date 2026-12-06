@@ -1,6 +1,6 @@
 // Phones: what is plugged in, which are set up, and the one sync that may run at a time.
-import { inTauri, devicesList, deviceRegister, deviceRename, sourceSetOwner, deviceSetRoots, deviceSync, onDevicesChanged, type DevicesView, type DeviceInfo, type DeviceRoot, type SyncSummary } from '#lib/api';
-import { mockDevices, mockRegister, mockRename, mockSetOwner, mockSetRoots, mockFinishSync } from '#lib/mock/devices';
+import { inTauri, devicesList, deviceRegister, deviceRename, sourceSetOwner, deviceSetRoots, deviceSetSince, deviceSync, onDevicesChanged, type DevicesView, type DeviceInfo, type DeviceRoot, type SyncSummary } from '#lib/api';
+import { mockDevices, mockRegister, mockRename, mockSetOwner, mockSetRoots, mockSetSince, mockFinishSync } from '#lib/mock/devices';
 import { jobs } from '#lib/jobs.svelte';
 
 export type SyncOutcome = { at: number; summary: SyncSummary | null; error: string | null; cancelled: boolean };
@@ -63,12 +63,12 @@ class Devices {
     if (ids.length) await this.sync(ids[0]);
   }
 
-  async sync(id: number) {
+  async sync(id: number, full = false) {
     this.error = null;
     delete this.outcomes[id];
     try {
       this.activeId = id;
-      if (inTauri) { jobs.current = null; await deviceSync(id); } else this.pretend(id);
+      if (inTauri) { jobs.current = null; await deviceSync(id, full); } else this.pretend(id);
     } catch (e) {
       this.activeId = null;
       this.queue = [];
@@ -91,7 +91,7 @@ class Devices {
         this.fake = null;
         if (!this.fakeStop) mockFinishSync(id);
         this.onJob({ kind: 'device_sync', state: this.fakeStop ? 'cancelled' : 'done', error: null,
-          summary: { discovered: 2310, skippedUnchanged: 2130, newAssets: Math.round(done * 0.77), alreadyInLibrary: Math.round(done * 0.23), thumbFailures: 0, failed: 0, errors: [], cancelled: this.fakeStop, roots: [] } });
+          summary: { discovered: 2310, skippedUnchanged: 2130, newAssets: Math.round(done * 0.77), alreadyInLibrary: Math.round(done * 0.23), thumbFailures: 0, failed: 0, errors: [], cancelled: this.fakeStop, roots: [], skippedOlder: 2130, cutoff: null, whatsappDb: null } });
       }
     }, 300);
   }
@@ -110,6 +110,11 @@ class Devices {
     this.error = null;
     try { await (inTauri ? deviceRename(id, name) : mockRename(id, name)); await this.load(); return true; }
     catch (e) { this.error = String(e); await this.load(); return false; }
+  }
+  async setSince(id: number, since: number | null) {
+    this.error = null;
+    try { await (inTauri ? deviceSetSince(id, since) : mockSetSince(id, since)); await this.load(); }
+    catch (e) { this.error = String(e); }
   }
   async setRoots(id: number, roots: DeviceRoot[]) {
     await (inTauri ? deviceSetRoots(id, roots) : mockSetRoots(id, roots));

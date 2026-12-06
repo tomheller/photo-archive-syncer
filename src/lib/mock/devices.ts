@@ -8,8 +8,8 @@ const wa: DeviceRoot[] = [
 const now = () => Math.floor(Date.now() / 1000);
 
 const phones: DeviceInfo[] = [
-  { sourceId: 1, serial: 'PX8', model: 'Pixel 8', name: "Alex's Pixel 8", owner: 'Alex', state: 'ready', registered: true, lastSyncAt: now() - 7200, items: 5310, roots: [...wa, { id: 'camera', label: 'Camera', path: '/sdcard/DCIM', enabled: false }] },
-  { sourceId: 2, serial: 'GX', model: 'SM S918B', name: "Alex's Galaxy", owner: 'Nora', state: 'ready', registered: true, lastSyncAt: now() - 86400 * 9, items: 21840,
+  { since: null, suggestedSince: now() - 86400 * 20, sourceId: 1, serial: 'PX8', model: 'Pixel 8', name: "Alex's Pixel 8", owner: 'Alex', state: 'ready', registered: true, lastSyncAt: now() - 7200, items: 5310, roots: [...wa, { id: 'camera', label: 'Camera', path: '/sdcard/DCIM', enabled: false }] },
+  { since: null, suggestedSince: now() - 86400 * 20, sourceId: 2, serial: 'GX', model: 'SM S918B', name: "Alex's Galaxy", owner: 'Nora', state: 'ready', registered: true, lastSyncAt: now() - 86400 * 9, items: 21840,
     roots: [...wa, { id: 'camera', label: 'Camera', path: '/sdcard/DCIM', enabled: true }, { id: 'sd-dcim:ABCD-1234', label: 'SD card · DCIM', path: '/storage/ABCD-1234/DCIM', enabled: true }, { id: 'sd-pictures:ABCD-1234', label: 'SD card · Pictures', path: '/storage/ABCD-1234/Pictures', enabled: true }] }
 ];
 
@@ -20,4 +20,5 @@ export async function mockRegister(serial: string, name: string) { void serial; 
 export async function mockRename(id: number, name: string) { const p = phones.find((d) => d.sourceId === id); if (p) p.name = name.trim(); }
 export async function mockSetOwner(id: number, owner: string) { const p = phones.find((d) => d.sourceId === id); if (p) p.owner = owner.trim() || null; }
 export async function mockSetRoots(id: number, roots: DeviceRoot[]) { const p = phones.find((d) => d.sourceId === id); if (p) p.roots = structuredClone(roots); }
+export async function mockSetSince(id: number, since: number | null) { const p = phones.find((d) => d.sourceId === id); if (p) p.since = since; }
 export function mockFinishSync(id: number) { const p = phones.find((d) => d.sourceId === id); if (p) { p.lastSyncAt = now(); p.items += 42; } }

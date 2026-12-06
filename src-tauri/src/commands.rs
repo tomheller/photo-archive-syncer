@@ -339,16 +339,27 @@ pub fn source_set_owner(id: i64, owner: String, state: State<AppState>) -> CmdRe
 }
 
 #[tauri::command]
+pub fn device_set_since(id: i64, since: Option<i64>, state: State<AppState>) -> CmdResult<()> {
+    devices::set_since(&state.reader.lock().unwrap(), id, since).map_err(err)
+}
+
+/// The WhatsApp database pulled from this phone at its last sync, if any.
+#[tauri::command]
+pub fn wa_backup_path(id: i64, state: State<AppState>) -> CmdResult<Option<devices::WaDbReport>> {
+    Ok(devices::read_wa_db_report(&state.library.lock().unwrap(), id))
+}
+
+#[tauri::command]
 pub fn device_set_roots(id: i64, roots: Vec<devices::Root>, state: State<AppState>) -> CmdResult<()> {
     devices::set_roots(&state.reader.lock().unwrap(), id, roots).map_err(err)
 }
 
 #[tauri::command]
-pub fn device_sync(id: i64, app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
+pub fn device_sync(id: i64, full: Option<bool>, app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
     let serial = devices::serial_of(&state.reader.lock().unwrap(), id).map_err(err)?;
     let adb = adb_for(&serial)?;
     let work: Work = Box::new(move |conn, library, cancel, progress| {
-        let s = devices::sync(conn, library, id, &adb, cancel, &mut |p| progress(p.done, p.total))?;
+        let s = devices::sync(conn, library, id, &adb, full.unwrap_or(false), cancel, &mut |p| progress(p.done, p.total))?;
         let cancelled = s.import.cancelled;
         Ok((with_trips(conn, serde_json::to_value(&s)?, cancelled), cancelled))
     });
