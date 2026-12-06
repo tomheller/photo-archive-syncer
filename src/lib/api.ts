@@ -148,6 +148,12 @@ export const waKeyForget = (sourceId: number | null) => invoke<void>('wa_key_for
 export const waKeyTest = (sourceId: number | null, reference: string) => invoke<KeyCheck>('wa_key_test', { sourceId, reference });
 export const chatsResolveBackup = (sourceId: number | null, backupPath: string, contactsPath: string | null) => invoke<ResolveSummary>('chats_resolve_backup', { sourceId, backupPath, contactsPath });
 export const chatsResolve = (sourceId: number, dbPath: string) => invoke<ResolveSummary>('chats_resolve', { sourceId, dbPath });
+export type ToolStatus = { name: string; found: boolean; hint: string };
+export type BackupInfo = { name: string; size: number; createdAt: number };
+export type SettingsOverview = { version: string; libraryPath: string; dataDir: string; items: number; dbBytes: number; backups: BackupInfo[]; tools: ToolStatus[] };
+export const settingsOverview = () => invoke<SettingsOverview>('settings_overview');
+export const backupNow = () => invoke<BackupInfo>('backup_now');
+export const setLibrary = (path: string) => invoke<void>('set_library', { path });
 export const libraryInfo = () => invoke<{ path: string; items: number }>('library_info');
 export const importFolder = (path: string) => invoke<number>('import_folder', { path });
 export const cancelJob = (id: number) => invoke<boolean>('cancel_job', { id });

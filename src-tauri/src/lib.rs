@@ -1,3 +1,4 @@
+mod backup;
 mod chats;
 mod crypt15;
 mod commands;
@@ -30,6 +31,12 @@ pub fn run() {
             app.manage(commands::AppState::new(dir)?);
             commands::watch_devices(app.handle().clone());
             commands::watch_inbox(app.handle().clone());
+            {
+                // A daily safety copy of the database, off the main thread so startup is never held up.
+                let st = app.state::<commands::AppState>();
+                let (db, lib) = (st.db_path.clone(), st.library.lock().unwrap().clone());
+                std::thread::spawn(move || { let _ = backup::maybe_snapshot(&db, &lib); });
+            }
             Ok(())
         })
         .register_uri_scheme_protocol("media", |ctx, req| {
@@ -91,6 +98,8 @@ pub fn run() {
             commands::chats_merge,
             commands::chat_delete,
             commands::chats_resolve,
+            commands::settings_overview,
+            commands::backup_now,
             commands::chats_resolve_backup,
             commands::wa_key_get,
             commands::wa_key_set,

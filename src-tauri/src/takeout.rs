@@ -59,6 +59,16 @@ fn core_matches(jcore: &str, t: &str) -> bool {
     jcore.chars().count() == 46 && t.starts_with(jcore)
 }
 
+/// Since 2025 Google names sidecars `photo.jpg.supplemental-metadata.json`; long names get the suffix cut short
+/// (`.supplemental-metad`). Take it off so the rest matches like the old `photo.jpg.json`.
+fn strip_supplemental(core: &str) -> &str {
+    const FULL: &str = ".supplemental-metadata";
+    match core.rfind(".s") {
+        Some(i) if FULL.starts_with(&core[i..]) => &core[..i],
+        _ => core,
+    }
+}
+
 /// Find the JSON sidecar for a media file. Handles the three awkward cases: truncated names, "(1)" copies
 /// (media `a(1).jpg` has sidecar `a.jpg(1).json`), and `-edited` copies (they share the original's sidecar).
 pub fn match_sidecar(media: &str, jsons: &HashSet<String>) -> Option<String> {
@@ -83,6 +93,7 @@ pub fn match_sidecar(media: &str, jsons: &HashSet<String>) -> Option<String> {
             }
             let Some(jstem) = jname.strip_suffix(".json") else { continue };
             let (jcore, jn) = split_dup(jstem);
+            let jcore = strip_supplemental(jcore);
             if jn == want && core_matches(jcore, &t) {
                 return Some(j.clone());
             }
@@ -339,6 +350,24 @@ mod tests {
 
     fn set(names: &[&str]) -> HashSet<String> {
         names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn newer_supplemental_metadata_sidecars_match() {
+        let jsons: HashSet<String> = [
+            "Takeout/Google Photos/Photos from 2026/PXL_20261128_163047404.jpg.supplemental-metadata.json",
+            "Takeout/Google Photos/Photos from 2026/PXL_20261129_060446439.MP.jpg.supplemental-metadata.json",
+            "Takeout/Google Photos/Photos from 2026/PXL_20250209_132026933.MP~2.jpg.supplemental-metadata.json",
+            "Takeout/Google Photos/Photos from 2026/a.jpg.supplemental-metadata(1).json",
+            "Takeout/Google Photos/Photos from 2026/a_very_long_file_name_that_overflows_the_limit_x.jpg.supplemental-metad.json",
+        ].into_iter().map(String::from).collect();
+        let m = |n: &str| match_sidecar(&format!("Takeout/Google Photos/Photos from 2026/{n}"), &jsons).map(|j| j.rsplit('/').next().unwrap().to_string());
+        assert!(m("PXL_20261128_163047404.jpg").is_some());
+        assert!(m("PXL_20261129_060446439.MP.jpg").is_some());
+        assert!(m("PXL_20250209_132026933.MP~2.jpg").is_some());
+        assert!(m("a(1).jpg").is_some(), "duplicate numbering still works");
+        assert!(m("a_very_long_file_name_that_overflows_the_limit_x.jpg").is_some(), "a cut-short suffix matches");
+        assert!(m("unrelated.jpg").is_none());
     }
 
     #[test]

@@ -10,8 +10,34 @@
     "frontendDist": "../build"
   },
   "app": {
-    "windows": [{ "title": "Photo Archive Syncer", "width": 1440, "height": 900, "minWidth": 1100, "minHeight": 700 }],
-    "security": { "csp": null }
+    "windows": [
+      {
+        "title": "Photo Archive Syncer",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1100,
+        "minHeight": 700
+      }
+    ],
+    "security": {
+      "csp": null
+    }
   },
-  "bundle": { "active": true, "targets": "all", "icon": ["icons/icon.png"] }
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/icon.png"
+    ],
+    "category": "Photography",
+    "shortDescription": "Local-first photo and video archive",
+    "linux": {
+      "deb": {
+        "recommends": [
+          "ffmpeg",
+          "adb"
+        ]
+      }
+    }
+  }
 }

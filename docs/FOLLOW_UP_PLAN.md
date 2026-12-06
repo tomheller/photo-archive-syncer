@@ -36,6 +36,7 @@ The resolver (`whatsapp.rs`) reads a decrypted `msgstore.db`. Decrypting (1.1) a
 
 ## 3. Google Takeout (M6b)
 
+- **Found on real data:** Google's 2025+ sidecars are named `photo.jpg.supplemental-metadata.json` (cut short on long names). The matcher only knew the older `photo.jpg.json`, so most photos in the first test had no sidecar. Fixed and covered by a test; re-measure the sidecar rate on the full export.
 - Verification against a real export: sidecar JSON naming variants, edited (`-edited`) files, albums, locale-specific file names.
 - Takeout schedule renewal date: the schedule expires and needs a reminder.
 - Explicit edited ↔ original linking (today it relies on dedupe).
@@ -60,11 +61,17 @@ The resolver (`whatsapp.rs`) reads a decrypted `msgstore.db`. Decrypting (1.1) a
 
 ## 6. App shell and release (M8)
 
-- Settings page (still a placeholder): library location, trip rules, WhatsApp key references, theme.
-- Command palette.
-- First-run onboarding.
-- Packaging and signing (AppImage/deb first), auto-update decision.
-- Sidecar exports and `library.json` rescan so the library can be rebuilt without the database.
+**Done:** Settings page (library location, backups, tool status, shortcuts, theme); first-run "three ways in" cards on an empty library; daily database snapshots (last 7, `<library>/backups/`) plus a plain-text export of favorites, trips, chats and phone owners (`<library>/sidecar/*.jsonl`); a `.deb` builds (8 MB, depends on webkit2gtk and gtk, recommends ffmpeg and adb).
+
+**Left out:**
+- **Restoring.** Snapshots and the sidecar export are written, but nothing reads them back. Needed: "Restore from backup" and "Rebuild from files" (rescan `originals/`, then re-apply favorites/trips/chats by content hash from `sidecar/`). Until then a restore is copying a snapshot over `library.db` by hand.
+- Fresh-machine install test of the `.deb` (not installed anywhere yet), AppImage, signing and auto-update.
+- Bundling ffmpeg and adb inside the package (today they must be installed; the package only recommends them, and Settings shows what's missing).
+- Moving an existing library to a new folder (Settings → Change only affects new imports).
+- A guided first-run wizard (today: three cards, no step-by-step).
+- MTP fallback for phones without USB debugging.
+- Command palette; showing the Settings tool-status hints inside the places that need them (for example the Match-from-backup dialog when `op` is missing).
+- Permanently deleted files re-importing on the next sync (needs a "removed" ledger).
 
 ## 7. Testing
 

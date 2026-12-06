@@ -419,11 +419,16 @@
   {/if}
   <div class="gbox">
   {#if library.loaded && library.total === 0 && (!tripView || trip)}
-    <div class="page-in" style="max-width:480px;margin:12vh auto;text-align:center">
+    <div class="page-in" style="max-width:{mode === 'library' && !ui.activeFilters ? 760 : 480}px;margin:12vh auto;text-align:center">
       <h2 class="h20">{emptyCopy.h}</h2>
       <p class="dim" style="margin:8px 0 16px">{emptyCopy.p}</p>
-      {#if mode === 'library' && inTauri && !ui.activeFilters}
-        <button class="btn pri lg" onclick={() => jobs.importFolder()}>Import folder…</button>
+      {#if mode === 'library' && !ui.activeFilters}
+        <!-- First run: the three ways in. -->
+        <div class="start">
+          <button class="startcard" onclick={() => jobs.importFolder()} disabled={!inTauri}><Icon name="grid" size="xl" /><b>Import a folder</b><span class="dim t12">Photos and videos already on this computer. They are copied; the originals stay untouched.</span></button>
+          <a class="startcard" href="/devices"><Icon name="phone" size="xl" /><b>Sync a phone</b><span class="dim t12">Plug in an Android phone with USB debugging. Syncing is always manual.</span></a>
+          <a class="startcard" href="/devices"><Icon name="map" size="xl" /><b>Google Photos</b><span class="dim t12">Bring in a Google Takeout export, with dates, places and favorites.</span></a>
+        </div>
       {:else if mode === 'library' && ui.activeFilters}
         <button class="btn" onclick={() => ui.resetFilters()}>Reset filters</button>
       {/if}
@@ -510,6 +515,10 @@
 {/if}
 
 <style>
+  .start { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 8px; text-align: left; }
+  .startcard { display: flex; flex-direction: column; gap: 6px; padding: 16px; border-radius: var(--r-card); background: var(--surface-1); border: 1px solid var(--border); color: inherit; text-decoration: none; cursor: pointer; font: inherit; }
+  .startcard:hover:not(:disabled) { border-color: var(--accent); }
+  .startcard:disabled { opacity: .6; cursor: default; }
   .col { position: absolute; inset: 0; display: flex; flex-direction: column; }
   .gbox { position: relative; flex: 1; min-height: 0; }
   .crumb { text-decoration: none; } .crumb:hover { color: var(--text); }

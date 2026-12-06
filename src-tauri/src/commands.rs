@@ -1,6 +1,6 @@
 //! Tauri commands, app state, job bookkeeping and the `thumb://` protocol.
 
-use crate::{chats, crypt15, db, dedupe, devices, geo, ingest, query, secrets, takeout, thumbs, whatsapp};
+use crate::{backup, chats, crypt15, db, dedupe, devices, geo, ingest, query, secrets, takeout, thumbs, whatsapp};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::io::Read as _;
@@ -60,6 +60,59 @@ pub struct LibraryInfo {
 pub fn library_info(state: State<AppState>) -> CmdResult<LibraryInfo> {
     let items = query::count_items(&state.reader.lock().unwrap()).map_err(err)?;
     Ok(LibraryInfo { path: state.library.lock().unwrap().to_string_lossy().into_owned(), items })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsOverview {
+    pub version: String,
+    pub library_path: String,
+    pub data_dir: String,
+    pub items: i64,
+    pub db_bytes: u64,
+    pub backups: Vec<crate::backup::BackupInfo>,
+    pub tools: Vec<ToolStatus>,
+}
+#[derive(Serialize)]
+pub struct ToolStatus {
+    pub name: String,
+    pub found: bool,
+    pub hint: String,
+}
+
+fn on_path(tool: &str) -> bool {
+    std::env::var_os("PATH").into_iter().flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).any(|d| d.join(tool).is_file())
+}
+
+#[tauri::command]
+pub fn settings_overview(state: State<AppState>) -> CmdResult<SettingsOverview> {
+    let lib = state.library.lock().unwrap().clone();
+    let items = query::count_items(&state.reader.lock().unwrap()).map_err(err)?;
+    let tools = vec![
+        ToolStatus { name: "adb".into(), found: devices::find_adb().is_some(), hint: "Needed to sync Android phones. Install android-tools (adb).".into() },
+        ToolStatus { name: "ffmpeg".into(), found: on_path("ffmpeg"), hint: "Needed for video thumbnails and details. Install ffmpeg.".into() },
+        ToolStatus { name: "op".into(), found: on_path("op"), hint: "Only for WhatsApp chat names from an encrypted backup (1Password CLI).".into() },
+        ToolStatus { name: "rclone".into(), found: on_path("rclone"), hint: "Only to fetch Google Takeout zips from Google Drive.".into() },
+    ];
+    Ok(SettingsOverview {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        library_path: lib.to_string_lossy().into_owned(),
+        data_dir: state.db_path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        items,
+        db_bytes: std::fs::metadata(&state.db_path).map(|m| m.len()).unwrap_or(0),
+        backups: backup::list(&lib),
+        tools,
+    })
+}
+
+/// Snapshot the database and refresh the plain-text export of favorites, trips and chats.
+#[tauri::command]
+pub fn backup_now(state: State<AppState>) -> CmdResult<backup::BackupInfo> {
+    let lib = state.library.lock().unwrap().clone();
+    let conn = state.reader.lock().unwrap();
+    let b = backup::snapshot(&conn, &lib).map_err(err)?;
+    backup::export_sidecar(&conn, &lib).map_err(err)?;
+    Ok(b)
 }
 
 #[tauri::command]

@@ -319,4 +319,70 @@ mod tests {
         println!("direction: sent {} / received {} / unknown {}", dir_count("= 1"), dir_count("= 0"), dir_count("IS NULL"));
         println!("WhatsApp occurrences: {total}\nsummary: {sum:?}\nchats: {chats} ({named} with a contact name)\nattributed: {:.1}%", 100.0 * (sum.matched + sum.matched_by_name) as f64 / total.max(1) as f64);
     }
+
+    /// The whole pipeline on real data, without the UI. PAS_TEST_DIR as above; PAS_TEST_ZIPS = how many Takeout zips to import (default 2);
+    /// PAS_TEST_KEY = decrypt the backup instead of reading the plain database. Run with `--release`; prints a report.
+    #[test]
+    #[ignore]
+    fn full_pipeline_on_real_data() {
+        use std::sync::atomic::AtomicBool;
+        use std::time::Instant;
+        let Ok(dir) = std::env::var("PAS_TEST_DIR") else { return };
+        let dir = std::path::PathBuf::from(dir);
+        let zips: usize = std::env::var("PAS_TEST_ZIPS").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
+        let (lib, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut conn = crate::db::open(&lib.path().join("library.db")).unwrap();
+        let cancel = AtomicBool::new(false);
+        let t = Instant::now();
+        let mut lap = |what: &str, t: &mut Instant| { println!("[{:>7.1}s] {what}", t.elapsed().as_secs_f64()); *t = Instant::now(); };
+        let mut t = t;
+
+        for f in ["src/WhatsApp Images Alex", "src/WhatsApp Video Alex"] {
+            let s = crate::ingest::import_folder(&mut conn, lib.path(), &dir.join(f), &cancel, &mut |_| {}).unwrap();
+            println!("import {f}: {s:?}");
+        }
+        lap("WhatsApp folders imported", &mut t);
+
+        // Takeout: the first N zips, sorted by name, one export at a time as the app's inbox would.
+        let mut all: Vec<_> = std::fs::read_dir(dir.join("src")).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "zip")).collect();
+        all.sort();
+        let mut chosen: Vec<std::path::PathBuf> = vec![];
+        for prefix in all.iter().filter_map(|p| p.file_name()?.to_str().map(|n| n[..n.len().min(24)].to_string())).collect::<std::collections::BTreeSet<_>>() {
+            chosen.extend(all.iter().filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(&prefix)).take(zips.div_ceil(2)).cloned());
+        }
+        chosen.truncate(zips);
+        let archives: Vec<Box<dyn crate::takeout::Archive>> = chosen.iter().map(|p| Box::new(crate::takeout::ZipSource::open(p).unwrap()) as Box<dyn crate::takeout::Archive>).collect();
+        println!("takeout zips: {:?}", chosen.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>());
+        let ts = crate::takeout::import(&mut conn, lib.path(), &archives, &cancel, &mut |_| {}).unwrap();
+        println!("takeout: {ts:?}");
+        lap("Takeout imported", &mut t);
+
+        let count = |conn: &Connection, sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        println!("assets {} | with thumbs {} | favorites {} | with GPS {} | undated(no taken_at) {}",
+            count(&conn, "SELECT count(*) FROM assets"), count(&conn, "SELECT count(*) FROM assets WHERE has_thumb = 1"), count(&conn, "SELECT count(*) FROM assets WHERE is_favorite = 1"),
+            count(&conn, "SELECT count(*) FROM assets WHERE lat IS NOT NULL"), count(&conn, "SELECT count(*) FROM assets WHERE taken_at_utc IS NULL OR taken_at_utc = 0"));
+
+        let d = crate::dedupe::scan(&mut conn, lib.path(), "normal", &cancel, &mut |_, _| {}).unwrap();
+        println!("dedupe: {d:?}");
+        lap("duplicates scanned", &mut t);
+        let tr = crate::geo::detect(&mut conn).unwrap();
+        println!("trips: {tr:?}");
+        lap("trips detected", &mut t);
+
+        let db = match std::env::var("PAS_TEST_KEY") {
+            Ok(k) => { let o = work.path().join("m.db"); crate::crypt15::decrypt_file(&dir.join("whatsapp/msgstore.db.crypt15"), &k, &o).unwrap(); println!("(used the encrypted backup)"); o }
+            Err(_) => dir.join("whatsapp/mgstore.db"),
+        };
+        let contacts = parse_vcf(&std::fs::read_to_string(dir.join("whatsapp/contacts.vcf")).unwrap_or_default());
+        let r = resolve_from_db(&mut conn, None, &db, &contacts).unwrap();
+        println!("chats: {r:?}");
+        lap("chats matched", &mut t);
+
+        // The library on disk: originals filed by month, nothing left half-copied.
+        let size = |p: &std::path::Path| -> u64 { walkdir::WalkDir::new(p).into_iter().filter_map(|e| e.ok()).filter(|e| e.file_type().is_file()).map(|e| e.metadata().map(|m| m.len()).unwrap_or(0)).sum() };
+        let n_orig = walkdir::WalkDir::new(lib.path().join("originals")).into_iter().filter_map(|e| e.ok()).filter(|e| e.file_type().is_file()).count();
+        println!("library: originals {} files, {:.2} GB; thumbs {:.2} GB; leftover staging files: {}", n_orig, size(&lib.path().join("originals")) as f64 / 1e9, size(&lib.path().join("thumbs")) as f64 / 1e9,
+            std::fs::read_dir(lib.path().join(".staging")).map(|d| d.count()).unwrap_or(0));
+        assert_eq!(n_orig as i64, count(&conn, "SELECT count(*) FROM assets"), "every asset has exactly one file in originals");
+    }
 }
