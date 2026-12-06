@@ -1,8 +1,9 @@
 //! Tauri commands, app state, job bookkeeping and the `thumb://` protocol.
 
-use crate::{chats, db, dedupe, devices, geo, ingest, query, takeout, thumbs, whatsapp};
+use crate::{chats, crypt15, db, dedupe, devices, geo, ingest, query, secrets, takeout, thumbs, whatsapp};
 use rusqlite::Connection;
 use serde::Serialize;
+use std::io::Read as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -467,6 +468,136 @@ pub fn chats_resolve(source_id: i64, db_path: String, state: State<AppState>) ->
     let mut conn = state.reader.lock().unwrap();
     let contacts = devices::serial_of(&conn, source_id).ok().and_then(|serial| adb_for(&serial).ok()).map(|a| a.contacts()).unwrap_or_default();
     whatsapp::resolve_from_db(&mut conn, Some(source_id), std::path::Path::new(&db_path), &contacts).map_err(err)
+}
+
+fn key_setting(source_id: Option<i64>) -> String {
+    format!("wa_key_ref.{}", source_id.map(|i| i.to_string()).unwrap_or_else(|| "default".into()))
+}
+fn setting(conn: &Connection, key: &str) -> Option<String> {
+    conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).ok()
+}
+fn put_setting(conn: &Connection, key: &str, value: Option<&str>) -> rusqlite::Result<()> {
+    match value {
+        Some(v) => conn.execute("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", rusqlite::params![key, v]).map(|_| ()),
+        None => conn.execute("DELETE FROM settings WHERE key = ?1", [key]).map(|_| ()),
+    }
+}
+/// Store the key itself, only when the user asked for that. The database file is made readable by its owner alone.
+fn store_key(conn: &Connection, source_id: Option<i64>, key: &str) {
+    let _ = put_setting(conn, &format!("{}.key", key_setting(source_id)), Some(key));
+    #[cfg(unix)]
+    if let Some(path) = conn.path() {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaKeyState {
+    /// The 1Password reference, never the key.
+    reference: Option<String>,
+    /// Keep the key on this computer after it has been fetched once.
+    remember: bool,
+    /// A key is stored here right now.
+    stored: bool,
+}
+
+#[tauri::command]
+pub fn wa_key_get(source_id: Option<i64>, state: State<AppState>) -> CmdResult<WaKeyState> {
+    let conn = state.reader.lock().unwrap();
+    let k = key_setting(source_id);
+    Ok(WaKeyState { reference: setting(&conn, &k), remember: setting(&conn, &format!("{k}.remember")).as_deref() == Some("1"), stored: setting(&conn, &format!("{k}.key")).is_some() })
+}
+
+/// Saves the reference and the remember choice. Changing the reference or turning remembering off drops a stored key.
+#[tauri::command]
+pub fn wa_key_set(source_id: Option<i64>, reference: String, remember: bool, state: State<AppState>) -> CmdResult<()> {
+    let conn = state.reader.lock().unwrap();
+    let (k, r) = (key_setting(source_id), reference.trim());
+    if setting(&conn, &k).as_deref().unwrap_or("") != r || !remember {
+        put_setting(&conn, &format!("{k}.key"), None).map_err(err)?;
+        secrets::forget_cached();
+    }
+    put_setting(&conn, &k, (!r.is_empty()).then_some(r)).map_err(err)?;
+    put_setting(&conn, &format!("{k}.remember"), remember.then_some("1")).map_err(err)?;
+    Ok(())
+}
+
+/// Forget the key everywhere (stored and in memory). The reference stays.
+#[tauri::command]
+pub fn wa_key_forget(source_id: Option<i64>, state: State<AppState>) -> CmdResult<()> {
+    put_setting(&state.reader.lock().unwrap(), &format!("{}.key", key_setting(source_id)), None).map_err(err)?;
+    secrets::forget_cached();
+    Ok(())
+}
+
+/// Checks that 1Password hands back a usable key. Says nothing about the key's value.
+#[tauri::command]
+pub async fn wa_key_test(source_id: Option<i64>, reference: String, state: State<'_, AppState>) -> CmdResult<secrets::KeyCheck> {
+    let r = reference.clone();
+    let (check, key) = tauri::async_runtime::spawn_blocking(move || secrets::check(&r)).await.map_err(err)?;
+    if let Some(key) = key {
+        let conn = state.reader.lock().unwrap();
+        if setting(&conn, &format!("{}.remember", key_setting(source_id))).as_deref() == Some("1") && setting(&conn, &key_setting(source_id)).as_deref() == Some(reference.trim()) {
+            store_key(&conn, source_id, &key);
+        }
+    }
+    Ok(check)
+}
+
+/// Match chats from the *encrypted* backup. The key comes from memory (fetched in the last 12 hours), from the stored copy if
+/// the user chose to keep one, or from 1Password. The backup is decrypted into a private temporary folder that is deleted
+/// afterwards. A plain `.db` is read as is. `contacts_path` is an optional `.vcf` used to name chats.
+#[tauri::command]
+pub async fn chats_resolve_backup(source_id: Option<i64>, backup_path: String, contacts_path: Option<String>, state: State<'_, AppState>) -> CmdResult<whatsapp::ResolveSummary> {
+    if state.running.lock().unwrap().is_some() {
+        return Err("Wait for the running job to finish first.".into());
+    }
+    let src = PathBuf::from(&backup_path);
+    let encrypted = {
+        let mut head = [0u8; 15];
+        let n = std::fs::File::open(&src).map_err(|e| format!("Could not open the backup: {e}"))?.read(&mut head).map_err(err)?;
+        &head[..n] != b"SQLite format 3"
+    };
+    let (reference, stored, remember) = {
+        let conn = state.reader.lock().unwrap();
+        let k = key_setting(source_id);
+        (setting(&conn, &k), setting(&conn, &format!("{k}.key")), setting(&conn, &format!("{k}.remember")).as_deref() == Some("1"))
+    };
+    let backup_mtime = std::fs::metadata(&src).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
+    // Decrypting and the 1Password prompt can take a while: keep them off the main thread.
+    let (_keep, db_path) = if encrypted {
+        let reference = reference.ok_or("Set where the backup key lives in 1Password first.")?;
+        let (dir, out, fresh) = tauri::async_runtime::spawn_blocking(move || -> CmdResult<(tempfile::TempDir, PathBuf, Option<zeroize::Zeroizing<String>>)> {
+            let (key, fresh) = match secrets::cached(&reference).or_else(|| stored.map(zeroize::Zeroizing::new)) {
+                Some(k) => (k, None),
+                None => { let k = secrets::read_key(&reference, std::time::Duration::from_secs(60)).map_err(err)?; (k.clone(), Some(k)) }
+            };
+            let dir = tempfile::tempdir().map_err(err)?;
+            let out = dir.path().join("msgstore.db");
+            if let Err(e) = crypt15::decrypt_file(&src, &key, &out) {
+                // A cached or stored key that no longer opens the backup is stale; do not keep offering it.
+                if matches!(e, crypt15::Crypt15Error::WrongKey) { secrets::forget_cached(); }
+                return Err(err(e));
+            }
+            Ok((dir, out, fresh))
+        }).await.map_err(err)??;
+        // Only a key that has just opened a backup is worth keeping.
+        if let (true, Some(key)) = (remember, fresh) { store_key(&state.reader.lock().unwrap(), source_id, &key); }
+        (Some(dir), out)
+    } else {
+        (None, src)
+    };
+    let mut contacts = source_id.and_then(|id| devices::serial_of(&state.reader.lock().unwrap(), id).ok()).and_then(|serial| adb_for(&serial).ok()).map(|a| a.contacts()).unwrap_or_default();
+    if let Some(v) = contacts_path.filter(|p| !p.trim().is_empty()) {
+        let text = std::fs::read_to_string(&v).map_err(|e| format!("Could not read the contacts file: {e}"))?;
+        for (number, name) in whatsapp::parse_vcf(&text) { contacts.entry(number).or_insert(name); }
+    }
+    let mut conn = state.reader.lock().unwrap();
+    let mut sum = whatsapp::resolve_from_db(&mut conn, source_id, &db_path, &contacts).map_err(err)?;
+    if encrypted { sum.backup_modified = backup_mtime; } // the decrypted copy is new; the backup's own age is what matters
+    Ok(sum) // `_keep` drops here and the decrypted copy is deleted
 }
 
 #[tauri::command]

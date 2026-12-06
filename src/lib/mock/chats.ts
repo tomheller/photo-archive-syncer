@@ -1,4 +1,4 @@
-import type { ChatCard, ChatsOverview, ResolveSummary } from '#lib/api';
+import type { ChatCard, ChatsOverview, KeyCheck, ResolveSummary, WaKeyState } from '#lib/api';
 import { chatState } from '#lib/mock/chatstate';
 import { dayOf, mockItem, MOCK_TOTAL } from '#lib/mock/library';
 
@@ -31,3 +31,17 @@ export async function mockMerge(ids: number[]) {
 export async function mockDelete(id: number) { for (const i of all) if (chatState.chatOf(i) === id) chatState.assign([i], null); chatState.delete(id); }
 export async function mockResolve(): Promise<ResolveSummary> { return { matched: 412, matchedByName: 9, ambiguous: 3, stillUnsorted: 38, chatsCreated: 2, backupModified: Math.floor(Date.now() / 1000) - 3 * 86400 }; }
 void dayOf;
+
+const refs = new Map<string, WaKeyState>();
+export async function mockKeyGet(id: number | null): Promise<WaKeyState> { return refs.get(String(id)) ?? { reference: null, remember: false, stored: false }; }
+export async function mockKeySet(id: number | null, reference: string, remember: boolean) {
+  const old = refs.get(String(id));
+  refs.set(String(id), { reference: reference.trim() || null, remember, stored: remember && old?.reference === reference.trim() && old.stored });
+}
+export async function mockKeyForget(id: number | null) { const o = refs.get(String(id)); if (o) refs.set(String(id), { ...o, stored: false }); }
+export async function mockKeyTest(reference: string): Promise<KeyCheck> {
+  await new Promise((r) => setTimeout(r, 600));
+  if (!reference.trim()) return { ok: false, problem: 'notFound', message: 'No 1Password reference is set for this phone.' };
+  if (/locked/i.test(reference)) return { ok: false, problem: 'locked', message: '1Password is locked or has not approved this app. Unlock 1Password, approve the prompt if one appears, and try again.' };
+  return { ok: true, problem: null, message: 'Found a backup key.' };
+}

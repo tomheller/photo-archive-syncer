@@ -137,6 +137,13 @@ export const chatsAssign = (assetIds: number[], chatId: number) => invoke<number
 export const chatsUnassign = (assetIds: number[]) => invoke<number>('chats_unassign', { assetIds });
 export const chatsMerge = (ids: number[]) => invoke<number>('chats_merge', { ids });
 export const chatDelete = (id: number) => invoke<void>('chat_delete', { id });
+export type KeyCheck = { ok: boolean; problem: 'notInstalled' | 'locked' | 'notFound' | 'notAKey' | 'other' | null; message: string };
+export type WaKeyState = { reference: string | null; remember: boolean; stored: boolean };
+export const waKeyGet = (sourceId: number | null) => invoke<WaKeyState>('wa_key_get', { sourceId });
+export const waKeySet = (sourceId: number | null, reference: string, remember: boolean) => invoke<void>('wa_key_set', { sourceId, reference, remember });
+export const waKeyForget = (sourceId: number | null) => invoke<void>('wa_key_forget', { sourceId });
+export const waKeyTest = (sourceId: number | null, reference: string) => invoke<KeyCheck>('wa_key_test', { sourceId, reference });
+export const chatsResolveBackup = (sourceId: number | null, backupPath: string, contactsPath: string | null) => invoke<ResolveSummary>('chats_resolve_backup', { sourceId, backupPath, contactsPath });
 export const chatsResolve = (sourceId: number, dbPath: string) => invoke<ResolveSummary>('chats_resolve', { sourceId, dbPath });
 export const libraryInfo = () => invoke<{ path: string; items: number }>('library_info');
 export const importFolder = (path: string) => invoke<number>('import_folder', { path });
@@ -144,7 +151,12 @@ export const cancelJob = (id: number) => invoke<boolean>('cancel_job', { id });
 export const onJobProgress = (cb: (e: JobEvent) => void): Promise<UnlistenFn> => listen<JobEvent>('job-progress', (e) => cb(e.payload));
 
 export async function pickDatabase(): Promise<string | null> {
-  const r = await open({ directory: false, multiple: false, title: 'Choose the decrypted WhatsApp database', filters: [{ name: 'WhatsApp database', extensions: ['db'] }] });
+  const r = await open({ directory: false, multiple: false, title: 'Choose the WhatsApp backup', filters: [{ name: 'WhatsApp backup', extensions: ['crypt15', 'crypt14', 'crypt12', 'db'] }] });
+  return typeof r === 'string' ? r : null;
+}
+
+export async function pickContacts(): Promise<string | null> {
+  const r = await open({ directory: false, multiple: false, title: 'Choose a contacts file', filters: [{ name: 'Contacts', extensions: ['vcf'] }] });
   return typeof r === 'string' ? r : null;
 }
 

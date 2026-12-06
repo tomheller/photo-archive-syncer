@@ -1,4 +1,5 @@
 mod chats;
+mod crypt15;
 mod commands;
 mod dates;
 mod db;
@@ -8,6 +9,7 @@ mod geo;
 mod ingest;
 mod meta;
 mod query;
+mod secrets;
 mod takeout;
 mod thumbs;
 mod whatsapp;
@@ -88,6 +90,11 @@ pub fn run() {
             commands::chats_merge,
             commands::chat_delete,
             commands::chats_resolve,
+            commands::chats_resolve_backup,
+            commands::wa_key_get,
+            commands::wa_key_set,
+            commands::wa_key_forget,
+            commands::wa_key_test,
             commands::import_folder,
             commands::cancel_job,
         ])

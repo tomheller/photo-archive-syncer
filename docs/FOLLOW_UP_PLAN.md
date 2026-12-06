@@ -6,18 +6,18 @@ Everything deliberately left out of M0–M7, with why and what "done" looks like
 
 ## 1. WhatsApp chats (M7 leftovers)
 
-The resolver (`whatsapp.rs`) reads a **decrypted** `msgstore.db` that the user supplies. Everything around getting that file is missing.
+The resolver (`whatsapp.rs`) reads a decrypted `msgstore.db`. Decrypting (1.1) and the 1Password key (1.2) now exist; fetching the backup from a phone automatically (1.3 onwards) does not.
 
 | # | Item | Why it was left out | Done when |
 |---|---|---|---|
-| 1.1 | Native crypt15 decryption | Needs the 64-hex-digit backup key and a vetted AES-GCM implementation. Rolling it unreviewed is risky; today the user decrypts with an external tool. | `msgstore.db.crypt15` + key → temp decrypted DB, deleted after resolving. Fixture test with a known-good file. |
-| 1.2 | Key handling via 1Password (`op read`) | `op` is not installed on this machine (nor is `rclone`). Nothing to test against. | Per-phone `op://` reference in Settings, a Test button, errors that say "locked" vs "not found". Key never written to disk or logs. |
+| 1.1 | ~~Native crypt15 decryption~~ **Done.** `crypt15.rs`; format confirmed against a real backup (output byte-identical to the user's own decrypted copy). | | Remaining: streaming for backups over 3 GB (the file is read into memory today). |
+| 1.2 | ~~Key handling via 1Password~~ **Done.** `secrets.rs` runs `op read` (or `op item get` for a bare item id) with a 60 s timeout, the key lives only in memory, only the reference is saved (per phone, in `settings`). Test button in the dialog. | | Remaining: verify against the real item once 1Password approves the CLI again (it timed out mid-session); Settings page entry for the reference. |
 | 1.3 | Auto-pull `msgstore.db.crypt15` over ADB at sync time | Depends on 1.1/1.2 and on real-device paths (`/sdcard/Android/media/com.whatsapp/WhatsApp/Databases/`). | Sync pulls the newest backup, resolves, reports "N items matched". |
 | 1.4 | Pre-sync strip on device cards: key available? backup age? | Depends on 1.2/1.3. | Card shows both facts before sync starts and warns when the backup is older than the newest media. |
 | 1.5 | "Re-resolve chats" job after sync, or once 1Password unlocks | Single job runner; resolve is currently a manual dialog. | Runs automatically, never blocks sync, safe to repeat. |
 | 1.6 | Contact-name lookup on a real device | `Adb::contacts()` parses `content query` output from memory of the format; unverified. | Checked on two phones; format drift covered by a fixture. |
 | 1.7 | Schema coverage: WhatsApp Business, older `msgstore` layouts | The resolver assumes modern `message_media` → `message` → `chat` → `jid`. | Resolver detects the layout and fails with a clear message, or handles Business (`com.whatsapp.w4b`) and the pre-2022 schema. |
-| 1.8 | Attribution accuracy on a real backup | The plan's ≥95% target (plan 4.2) can only be measured on real data. | Number recorded in this file with the dataset size. |
+| 1.8 | Attribution accuracy on a real backup | Measured on a real backup: most files are attributed, some stay unsorted and were not diagnosed. | Find out why and reach the 95 % target of the plan, or record why it can't. |
 | 1.9 | Chat rules for Unsorted (e.g. "everything from folder X goes to chat Y") | Nice-to-have; manual "Move to chat" and merge exist. | Rules UI plus a re-run that never overrides manual choices. |
 | 1.10 | Sidebar badge for Unsorted count | Cosmetic. | Badge on Chats when Unsorted > 0. |
 | 1.11 | Chat avatars / member lists | Not in the data we read. | Only if a use appears. |

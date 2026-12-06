@@ -14,7 +14,8 @@ use std::time::UNIX_EPOCH;
 /// Same rule as migration 0004, applied to files as they are imported.
 pub fn is_whatsapp_path(path: &str) -> bool {
     let p = path.to_ascii_lowercase();
-    p.contains("/whatsapp/media/") || p.contains("/whatsapp business/media/") || p.contains("com.whatsapp")
+    // Also folders copied off a phone by hand: "WhatsApp Images", "WhatsApp Video Alex", ...
+    p.contains("/whatsapp/media/") || p.contains("/whatsapp business/media/") || p.contains("com.whatsapp") || p.split('/').any(|c| c.starts_with("whatsapp images") || c.starts_with("whatsapp video") || c.starts_with("whatsapp animated gifs"))
 }
 
 /// The part WhatsApp's database uses: the path below the `Media/` folder, e.g. `WhatsApp Images/Sent/IMG-1.jpg`.
@@ -66,6 +67,36 @@ pub fn parse_contacts(output: &str) -> HashMap<String, String> {
         let n = normalize_number(number);
         if !n.is_empty() && !name.trim().is_empty() && name != "NULL" {
             out.entry(n).or_insert_with(|| name.trim().to_string());
+        }
+    }
+    out
+}
+
+/// Contacts from a `.vcf` export. The name is FN, else the structured name, else the organisation.
+pub fn parse_vcf(text: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let (mut fn_, mut n, mut org, mut tels): (String, String, String, Vec<String>) = Default::default();
+    // Lines can be folded: a line starting with a space continues the previous one.
+    let unfolded = text.replace("\r\n", "\n").replace("\n ", "");
+    for line in unfolded.lines() {
+        let (key, val) = match line.split_once(':') { Some(x) => x, None => continue };
+        let name = key.split(';').next().unwrap_or("").to_ascii_uppercase();
+        match name.as_str() {
+            "BEGIN" => { fn_.clear(); n.clear(); org.clear(); tels.clear(); }
+            "FN" => fn_ = val.trim().to_string(),
+            "N" => n = val.split(';').map(str::trim).filter(|p| !p.is_empty()).rev().collect::<Vec<_>>().join(" "),
+            "ORG" => org = val.split(';').next().unwrap_or("").trim().to_string(),
+            "TEL" => tels.push(val.to_string()),
+            "END" => {
+                let label = [&fn_, &n, &org].into_iter().find(|s| !s.is_empty()).cloned();
+                if let Some(label) = label {
+                    for t in tels.drain(..) {
+                        let d = normalize_number(&t);
+                        if d.len() >= 6 { out.entry(d).or_insert_with(|| label.clone()); }
+                    }
+                }
+            }
+            _ => {}
         }
     }
     out
@@ -236,5 +267,47 @@ mod tests {
         assert_eq!(c.get("41791234567").map(String::as_str), Some("Maya"));
         assert_eq!(c.get("41795550011").map(String::as_str), Some("Smith, John"), "commas in a name survive");
         assert_eq!(c.len(), 2);
+    }
+
+    #[test]
+    fn vcf_names_fall_back_to_organisation() {
+        let v = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Maya Keller\r\nTEL;TYPE=CELL:+41 79 555 00 11\r\nEND:VCARD\r\nBEGIN:VCARD\r\nTEL;TYPE=MAIN:01 4064343\r\nORG:Poison Centre;\r\nEND:VCARD\r\nBEGIN:VCARD\r\nN:Keller;Anna;;;\r\nTEL:0041795550022\r\nEND:VCARD\r\n";
+        let m = parse_vcf(v);
+        assert_eq!(m.get("41795550011").map(String::as_str), Some("Maya Keller"));
+        assert_eq!(m.get("014064343").map(String::as_str), Some("Poison Centre"));
+        assert_eq!(m.get("41795550022").map(String::as_str), Some("Anna Keller"));
+    }
+
+    #[test]
+    fn hand_copied_whatsapp_folders_count() {
+        assert!(is_whatsapp_path("/home/x/WhatsApp Images Alex/Sent/a.jpg"));
+        assert!(is_whatsapp_path("/home/x/WhatsApp Video/b.mp4"));
+        assert!(!is_whatsapp_path("/home/x/Pictures/holiday/a.jpg"));
+    }
+
+    /// Real data: PAS_TEST_DIR = a folder holding `src/WhatsApp Images Alex`, `src/WhatsApp Video Alex` and `whatsapp/{msgstore.db.crypt15|mgstore.db,contacts.vcf}`.
+    /// With PAS_TEST_KEY set the encrypted backup is used, otherwise the plain database. Prints how many files found a chat.
+    #[test]
+    #[ignore]
+    fn real_library_attribution() {
+        use std::sync::atomic::AtomicBool;
+        let Ok(dir) = std::env::var("PAS_TEST_DIR") else { return };
+        let dir = std::path::PathBuf::from(dir);
+        let (lib, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut conn = crate::db::open(&lib.path().join("library.db")).unwrap();
+        for f in ["src/WhatsApp Images Alex", "src/WhatsApp Video Alex"] {
+            crate::ingest::import_folder(&mut conn, lib.path(), &dir.join(f), &AtomicBool::new(false), &mut |_| {}).unwrap();
+        }
+        let total: i64 = conn.query_row("SELECT count(*) FROM occurrences WHERE wa = 1", [], |r| r.get(0)).unwrap();
+        let db = match std::env::var("PAS_TEST_KEY") {
+            Ok(k) => { let o = work.path().join("m.db"); crate::crypt15::decrypt_file(&dir.join("whatsapp/msgstore.db.crypt15"), &k, &o).unwrap(); o }
+            Err(_) => dir.join("whatsapp/mgstore.db"),
+        };
+        let contacts = parse_vcf(&std::fs::read_to_string(dir.join("whatsapp/contacts.vcf")).unwrap_or_default());
+        let sum = resolve_from_db(&mut conn, None, &db, &contacts).unwrap();
+        println!("WhatsApp occurrences: {total}\nsummary: {sum:?}");
+        let named: i64 = conn.query_row("SELECT count(*) FROM chats WHERE display_name NOT LIKE '+%'", [], |r| r.get(0)).unwrap();
+        let chats: i64 = conn.query_row("SELECT count(*) FROM chats", [], |r| r.get(0)).unwrap();
+        println!("WhatsApp occurrences: {total}\nsummary: {sum:?}\nchats: {chats} ({named} with a contact name)\nattributed: {:.1}%", 100.0 * (sum.matched + sum.matched_by_name) as f64 / total.max(1) as f64);
     }
 }

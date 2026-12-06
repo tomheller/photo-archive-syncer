@@ -12,5 +12,9 @@ export const chats = {
   unassign: (ids: number[]) => (inTauri ? api.chatsUnassign(ids) : mock.mockUnassign(ids)),
   merge: (ids: number[]) => (inTauri ? api.chatsMerge(ids) : mock.mockMerge(ids)),
   remove: (id: number) => (inTauri ? api.chatDelete(id) : mock.mockDelete(id)),
-  resolve: (sourceId: number, dbPath: string) => (inTauri ? api.chatsResolve(sourceId, dbPath) : mock.mockResolve())
+  resolve: (sourceId: number | null, backupPath: string, contactsPath: string | null) => (inTauri ? api.chatsResolveBackup(sourceId, backupPath, contactsPath) : mock.mockResolve()),
+  keyGet: (sourceId: number | null) => (inTauri ? api.waKeyGet(sourceId) : mock.mockKeyGet(sourceId)),
+  keySet: (sourceId: number | null, reference: string, remember: boolean) => (inTauri ? api.waKeySet(sourceId, reference, remember) : mock.mockKeySet(sourceId, reference, remember)),
+  keyForget: (sourceId: number | null) => (inTauri ? api.waKeyForget(sourceId) : mock.mockKeyForget(sourceId)),
+  keyTest: (sourceId: number | null, reference: string) => (inTauri ? api.waKeyTest(sourceId, reference) : mock.mockKeyTest(reference))
 };
