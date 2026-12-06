@@ -20,6 +20,7 @@ use walkdir::WalkDir;
 const BATCH: usize = 64;
 
 #[derive(Debug, Default, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Summary {
     pub discovered: usize,
     pub skipped_unchanged: usize,
@@ -499,6 +500,14 @@ mod tests {
         let mut conn = db::open_in_memory().unwrap();
         let s = run(&mut conn, lib.path(), src.path());
         assert_eq!((s.new_assets, s.thumb_failures, s.failed), (1, 1, 0));
+    }
+
+    #[test]
+    fn summary_is_camel_case_for_the_ui() {
+        let v = serde_json::to_value(Summary::default()).unwrap();
+        for k in ["newAssets", "alreadyInLibrary", "skippedUnchanged", "thumbFailures"] {
+            assert!(v.get(k).is_some(), "{k}");
+        }
     }
 
     #[test]
