@@ -63,6 +63,8 @@ enum Prepared {
     Dup { entry: Entry, hash: [u8; 32] },
     New { entry: Entry, hash: [u8; 32], meta: Meta, date: ResolvedDate, has_thumb: bool },
     Failed { error: String },
+    /// Cancelled before this file was touched; it is simply picked up again next time.
+    Skipped,
 }
 
 pub fn import_folder(
@@ -104,7 +106,7 @@ pub fn import_folder(
         }
         let batch: Vec<Entry> = todo.by_ref().take(BATCH).collect();
         let n = batch.len();
-        let prepared: Vec<Prepared> = batch.into_par_iter().map(|e| prepare(e, &library, &known_hashes)).collect();
+        let prepared: Vec<Prepared> = batch.into_par_iter().map(|e| prepare(e, &library, &known_hashes, cancel)).collect();
         commit_batch(conn, &library, source_id, prepared, &mut summary)?;
         done += n;
         on_progress(Progress { done, total });
@@ -162,6 +164,9 @@ pub fn import_remote(
         let mut entries = vec![];
         let mut prepared: Vec<Prepared> = vec![];
         for (i, f) in chunk.into_iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
             let name = f.path.rsplit('/').next().unwrap_or("file");
             let dir = pulls.join(i.to_string());
             let dest = dir.join(name);
@@ -175,7 +180,7 @@ pub fn import_remote(
                 (Ok(()), None) => {}
             }
         }
-        prepared.extend(entries.into_par_iter().map(|e| prepare(e, &library, &known_hashes)).collect::<Vec<_>>());
+        prepared.extend(entries.into_par_iter().map(|e| prepare(e, &library, &known_hashes, cancel)).collect::<Vec<_>>());
         let committed = commit_batch(conn, &library, source_id, prepared, &mut summary);
         let _ = fs::remove_dir_all(&pulls);
         committed?;
@@ -215,7 +220,11 @@ fn discover(folder: &Path, library: &Path) -> Vec<Entry> {
         .collect()
 }
 
-fn prepare(entry: Entry, library: &Path, known: &HashSet<[u8; 32]>) -> Prepared {
+fn prepare(entry: Entry, library: &Path, known: &HashSet<[u8; 32]>, cancel: &AtomicBool) -> Prepared {
+    // Checked per file, so Cancel takes effect within a file or two rather than after the whole batch.
+    if cancel.load(Ordering::Relaxed) {
+        return Prepared::Skipped;
+    }
     let hash = match hash_file(&entry.path) {
         Ok(h) => h,
         Err(e) => return Prepared::Failed { error: format!("{}: {e:#}", entry.path.display()) },
@@ -252,6 +261,7 @@ fn commit_batch(conn: &mut Connection, library: &Path, source_id: i64, batch: Ve
     let tx = conn.transaction()?;
     for p in batch {
         match p {
+            Prepared::Skipped => {}
             Prepared::Failed { error } => {
                 s.failed += 1;
                 if s.errors.len() < 50 {
@@ -489,6 +499,18 @@ mod tests {
         let mut conn = db::open_in_memory().unwrap();
         let s = run(&mut conn, lib.path(), src.path());
         assert_eq!((s.new_assets, s.thumb_failures, s.failed), (1, 1, 0));
+    }
+
+    #[test]
+    fn cancel_is_noticed_per_file_not_per_batch() {
+        let (src, lib) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        write_jpeg(&src.path().join("a.jpg"), 1);
+        let entry = Entry { path: src.path().join("a.jpg"), source_path: "a.jpg".into(), kind: Kind::Photo, size: 1, mtime: 0, sidecar: None };
+        let cancel = AtomicBool::new(true);
+        assert!(matches!(prepare(entry, lib.path(), &HashSet::new(), &cancel), Prepared::Skipped));
+        // and a skipped file leaves nothing behind: the next run imports it normally
+        let mut conn = db::open_in_memory().unwrap();
+        assert_eq!(run(&mut conn, lib.path(), src.path()).new_assets, 1);
     }
 
     #[test]

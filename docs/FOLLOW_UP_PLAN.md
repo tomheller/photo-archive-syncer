@@ -73,6 +73,10 @@ The resolver (`whatsapp.rs`) reads a decrypted `msgstore.db`. Decrypting (1.1) a
 - Command palette; showing the Settings tool-status hints inside the places that need them (for example the Match-from-backup dialog when `op` is missing).
 - Permanently deleted files re-importing on the next sync (needs a "removed" ledger).
 
+## 6b. Shutdown and cancel (found by a cancelled `tauri dev` import)
+
+Cancel used to be noticed only between batches of 64 files (about 30 s in a debug build), and closing the window mid-import left the job marked "running" and files in `.staging`. Now cancel is checked per file, closing the window waits up to 20 s for the job to stop cleanly, and startup clears `.staging`. **Not verified in the real window:** the close-while-importing path needs a GUI session. Killing the process outright (Ctrl-C on `tauri dev`, `kill -9`) still can't be caught; it is recovered on the next launch (the job shows as interrupted, imported files stay, the next import resumes). A SIGINT/SIGTERM handler could close that gap too.
+
 ## 7. Testing
 
 - Playwright end-to-end tests for the core flows (import, favorite, trash, trip, chat assign).

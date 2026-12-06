@@ -38,6 +38,8 @@ impl AppState {
                 p
             }
         };
+        // No job can be running at startup, so anything in staging is left over from a run that was killed.
+        let _ = std::fs::remove_dir_all(library.join(".staging"));
         // The UI promises "removed after 30 days"; enforce it at startup.
         let _ = query::purge_expired(&mut conn, &library, 30);
         Ok(Self { reader: Mutex::new(db::open_reader(&db_path)?), db_path, library: Mutex::new(library), running: Mutex::new(None) })
@@ -804,6 +806,22 @@ fn conn_progress(conn: &Connection, id: i64, done: usize, total: usize) -> rusql
     conn.execute("UPDATE jobs SET progress_done = ?1, progress_total = ?2 WHERE id = ?3", rusqlite::params![done as i64, total as i64, id])
 }
 
+/// Ask the running job (if any) to stop and wait for it to wind down, so closing the window never leaves a job
+/// half-recorded. Returns whether nothing is running any more. Imports stop within a file or two.
+pub fn stop_running_job(running: &Mutex<Option<(i64, Arc<AtomicBool>)>>, wait: Duration) -> bool {
+    if let Some((_, flag)) = &*running.lock().unwrap() {
+        flag.store(true, Ordering::Relaxed);
+    }
+    let start = Instant::now();
+    while running.lock().unwrap().is_some() {
+        if start.elapsed() > wait {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+
 #[tauri::command]
 pub fn cancel_job(id: i64, state: State<AppState>) -> bool {
     match &*state.running.lock().unwrap() {
@@ -920,6 +938,25 @@ pub fn media_response(app: &AppHandle, uri_path: &str, range: Option<&str>) -> R
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn closing_waits_for_the_job_to_wind_down() {
+        let running: Arc<Mutex<Option<(i64, Arc<AtomicBool>)>>> = Arc::new(Mutex::new(None));
+        assert!(stop_running_job(&running, Duration::from_millis(100)), "nothing running: returns at once");
+        // a job that notices the flag after a little while and then clears itself, like run_job's thread does
+        let flag = Arc::new(AtomicBool::new(false));
+        *running.lock().unwrap() = Some((1, flag.clone()));
+        let r2 = running.clone();
+        std::thread::spawn(move || {
+            while !flag.load(Ordering::Relaxed) { std::thread::sleep(Duration::from_millis(5)); }
+            std::thread::sleep(Duration::from_millis(100));
+            *r2.lock().unwrap() = None;
+        });
+        assert!(stop_running_job(&running, Duration::from_secs(5)));
+        // a job that never stops: give up instead of hanging the app forever
+        *running.lock().unwrap() = Some((2, Arc::new(AtomicBool::new(false))));
+        assert!(!stop_running_job(&running, Duration::from_millis(150)));
+    }
+
     use super::*;
 
     #[test]

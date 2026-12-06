@@ -108,6 +108,22 @@ pub fn run() {
             commands::import_folder,
             commands::cancel_job,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Photo Archive Syncer");
+        .build(tauri::generate_context!())
+        .expect("error while building Photo Archive Syncer")
+        .run(|app, event| {
+            // Closing the window while an import runs: let it stop cleanly (the job is recorded as cancelled, staging is cleared)
+            // instead of being cut off. Already imported files stay; the next import carries on from there.
+            if let tauri::RunEvent::ExitRequested { code: None, api, .. } = &event {
+                let state = app.state::<commands::AppState>();
+                if state.running.lock().unwrap().is_some() {
+                    api.prevent_exit();
+                    let handle = app.clone();
+                    std::thread::spawn(move || {
+                        let st = handle.state::<commands::AppState>();
+                        commands::stop_running_job(&st.running, std::time::Duration::from_secs(20));
+                        handle.exit(0);
+                    });
+                }
+            }
+        });
 }
