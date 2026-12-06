@@ -180,7 +180,7 @@
 
   const filter = $derived<Filter>(
     chatView
-      ? { chatId, unsorted: unsortedView || undefined, kind: ui.filter.kind, direction: ui.filter.direction }
+      ? { chatId, unsorted: unsortedView || undefined, kind: ui.filter.kind, direction: ui.filter.direction, phoneId: ui.filter.phoneId }
       : tripView
       ? { tripId: trip?.id ?? -1, hideInferred: hideInferred || undefined, kind: ui.filter.kind }
       : trashView
@@ -194,6 +194,7 @@
           hasLocation: ui.filter.hasLocation || undefined,
           hideWhatsapp: ui.filter.hideWhatsapp || undefined,
           direction: ui.filter.direction,
+          phoneId: ui.filter.phoneId,
           sourceId: ui.filter.sourceId
         }
   );
@@ -355,7 +356,7 @@
         <button class="btn" onclick={() => (chatPicker = { kind: 'merge' })}>Merge with…</button>
         <button class="btn out-d" onclick={() => (confirmChat = true)}>Delete chat…</button>
       {/if}
-      <button class="btn icon" class:on={filterOpen || !!ui.filter.direction || !!ui.filter.kind} data-filter-btn aria-label="Filter" aria-expanded={filterOpen} title="Filter" onclick={() => (filterOpen = !filterOpen)}><Icon name="filter" /></button>
+      <button class="btn icon" class:on={filterOpen || !!ui.filter.direction || ui.filter.phoneId !== undefined || !!ui.filter.kind} data-filter-btn aria-label="Filter" aria-expanded={filterOpen} title="Filter" onclick={() => (filterOpen = !filterOpen)}><Icon name="filter" /></button>
     {:else if tripView}
       {#if trip && trip.inferred > 0}
         <button class="btn" class:on={hideInferred} aria-pressed={hideInferred} title="Items placed in this trip by their date, without a location of their own" onclick={() => (hideInferred = !hideInferred)}>

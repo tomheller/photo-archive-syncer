@@ -66,3 +66,11 @@ export function tripDayLabel(key: string, first: string, place?: string | null):
   const dow = DAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()].slice(0, 3);
   return `Day ${n} · ${dow} ${d} ${MON[m - 1]}${place ? ` · ${place}` : ''}`;
 }
+
+/** "Sent by Alex", "Received by Nora"; without an owner, "Sent by me" / "Received". */
+export function waLabel(w: { direction: 'sent' | 'received'; owner?: string | null }): string {
+  return w.direction === 'sent' ? `Sent by ${w.owner ?? 'me'}` : w.owner ? `Received by ${w.owner}` : 'Received';
+}
+export function waLabels(ws: { direction: 'sent' | 'received'; owner?: string | null }[] | undefined): string {
+  return (ws ?? []).map(waLabel).join(' · ');
+}

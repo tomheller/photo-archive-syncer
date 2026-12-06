@@ -279,6 +279,11 @@ pub fn device_rename(id: i64, name: String, state: State<AppState>) -> CmdResult
 }
 
 #[tauri::command]
+pub fn source_set_owner(id: i64, owner: String, state: State<AppState>) -> CmdResult<()> {
+    devices::set_owner(&state.reader.lock().unwrap(), id, &owner).map_err(err)
+}
+
+#[tauri::command]
 pub fn device_set_roots(id: i64, roots: Vec<devices::Root>, state: State<AppState>) -> CmdResult<()> {
     devices::set_roots(&state.reader.lock().unwrap(), id, roots).map_err(err)
 }

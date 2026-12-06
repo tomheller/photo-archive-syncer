@@ -22,6 +22,7 @@ The resolver (`whatsapp.rs`) reads a decrypted `msgstore.db`. Decrypting (1.1) a
 | 1.10 | Sidebar badge for Unsorted count | Cosmetic. | Badge on Chats when Unsorted > 0. |
 | 1.11 | Chat avatars / member lists | Not in the data we read. | Only if a use appears. |
 | 1.12 | Sent/received: group chats show who sent a received file | Direction (sent by me / received) is stored and filterable; the sender inside a group is not. | Optional: `message.sender_jid_row_id` → "received from Maya" in the viewer. |
+| 1.14 | Owner for folder/Takeout sources | Phones get an owner from their name ("Alex's Pixel" → Alex) and it is editable on the Devices page. Folder imports (like the hand-copied WhatsApp folders) have no owner, so they read "Sent by me" / "Received". The backend can set one (`source_set_owner`); there is no UI for non-phone sources yet. | A small "Who is this from?" field when importing a folder. |
 | 1.13 | Direction for items the backup does not know | Falls back to the folder (`Sent/` = sent). Unknown only for non-WhatsApp items. | Nothing needed unless WhatsApp changes its folders. |
 
 **Not yet run in the desktop window.** The attribution numbers above come from an automated test that imports the real folders into a temporary library and runs the same resolver code the app calls. Nobody has yet clicked through "Match from backup…" in the real app (native file pickers, 1Password prompt). Note the 1Password desktop approval for `op` lapses after a short while; the app reports that as "1Password did not answer in time".

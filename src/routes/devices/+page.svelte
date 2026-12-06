@@ -87,6 +87,13 @@
                   {#if d.registered}<button class="btn ghost icon sm" aria-label="Rename phone" title="Rename" onclick={() => { editing = d.sourceId; draft = d.name; }}><svg class="i" viewBox="0 0 24 24"><path d="M4 20l4-1 11-11-3-3L5 16zM14 7l3 3" /></svg></button>{/if}
                 </div>
               {/if}
+              {#if d.registered && d.sourceId !== null}
+                {@const sid = d.sourceId}
+                <label class="fx ai g8 t12 dim">Belongs to
+                  <input class="owner" value={d.owner ?? ''} placeholder="Who uses this phone?" maxlength="40" aria-label="Owner of {d.name}"
+                    onchange={(e) => void devices.setOwner(sid, e.currentTarget.value)} />
+                </label>
+              {/if}
               <div class="fx ai g8 t12 dim"><i class="dot {st.dot}"></i><span>{st.text}</span>{#if d.model}<span class="faint">·</span><span>{d.model}</span>{/if}</div>
             </div>
             {#if d.registered}<div class="fx col" style="align-items:flex-end"><span class="m">{plural(d.items, 'item')}</span><span class="t11 dim">{ago(d.lastSyncAt)}</span></div>{/if}
@@ -154,6 +161,8 @@
 </div>
 
 <style>
+  .owner { height: 24px; padding: 0 8px; border-radius: var(--r-ctl); background: var(--surface-2); border: 1px solid var(--border); color: var(--text); font: inherit; width: 160px; }
+  .owner::placeholder { color: var(--text-faint); }
   .dscroll { position: absolute; inset: 0; overflow-y: auto; padding: 24px 28px; display: flex; flex-direction: column; gap: 16px; }
   .dgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 16px; align-items: start; }
   .stat { display: flex; flex-direction: column; gap: 2px; flex: 1; }

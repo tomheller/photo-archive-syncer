@@ -3,7 +3,7 @@
   import Icon from './Icon.svelte';
   import { library } from '#lib/library.svelte';
   import { inTauri, mediaUrl, thumbUrl, getDetail, type Detail } from '#lib/api';
-  import { fmtBytes, fmtDateTime, DATE_SOURCE } from '#lib/format';
+  import { fmtBytes, fmtDateTime, DATE_SOURCE, waLabel } from '#lib/format';
 
   type Props = { index: number; trashView?: boolean; onclose: () => void; onindex: (i: number) => void; onfavorite: (id: number, value: boolean) => void; ontrash: (id: number) => void };
   let { index, trashView = false, onclose, onindex, onfavorite, ontrash }: Props = $props();
@@ -110,7 +110,7 @@
       {#if detail?.occurrences.length}
         <h4 class="up" style="margin:20px 0 8px">Seen in</h4>
         {#each detail.occurrences as o (o.sourcePath)}
-          <div class="t12" style="padding:4px 0;word-break:break-all">{o.sourceName}{#if o.whatsapp} · WhatsApp{#if o.direction} · {o.direction === 'sent' ? 'sent by me' : 'received'}{/if}{#if o.chat} · <b>{o.chat}</b>{:else} · no chat yet{/if}{/if}<div class="dim">{o.sourcePath}</div></div>
+          <div class="t12" style="padding:4px 0;word-break:break-all">{o.sourceName}{#if o.whatsapp} · WhatsApp{#if o.direction} · {waLabel({ direction: o.direction, owner: o.owner })}{/if}{#if o.chat} · <b>{o.chat}</b>{:else} · no chat yet{/if}{/if}<div class="dim">{o.sourcePath}</div></div>
         {/each}
       {/if}
     </aside>

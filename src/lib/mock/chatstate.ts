@@ -16,8 +16,19 @@ export const chatState = {
   get: (id: number) => chats.get(id),
   /** About one item in nine came from WhatsApp. */
   isWa: (i: number) => hash(i) % 9 === 0,
+  /** The phone (mock source id 1 = Alex's, 2 = Nora's) a WhatsApp item came from. */
+  phoneOf(i: number): number | null { return this.isWa(i) ? 1 + (hash(i + 31) % 2) : null; },
   /** Roughly a third of WhatsApp items were sent by the phone's owner. */
   directionOf(i: number): 'sent' | 'received' | null { return this.isWa(i) ? (hash(i + 7919) % 3 === 0 ? 'sent' : 'received') : null; },
+  owners: { 1: 'Alex', 2: 'Nora' } as Record<number, string>,
+  /** What the grid shows: who sent or received the item. A photo Alex sent is often "received" on Nora's phone too. */
+  waDirs(i: number): { direction: 'sent' | 'received'; owner: string | null }[] {
+    const p = this.phoneOf(i), d = this.directionOf(i);
+    if (p === null || d === null) return [];
+    const out: { direction: 'sent' | 'received'; owner: string | null }[] = [{ direction: d, owner: this.owners[p] }];
+    if (hash(i + 5) % 7 === 0) out.push({ direction: d === 'sent' ? 'received' : 'sent', owner: this.owners[3 - p] });
+    return out;
+  },
   chatOf(i: number): number | null {
     if (!this.isWa(i)) return null;
     const o = overrides.get(i);

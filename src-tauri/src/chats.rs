@@ -397,19 +397,39 @@ mod tests {
     }
 
     #[test]
-    fn direction_is_detected_at_import_and_filterable() {
-        use crate::query::{get_items, Filter};
+    fn direction_is_detected_at_import_and_filterable_per_phone() {
+        use crate::query::{get_items, Filter, WaDir};
         assert_eq!(crate::whatsapp::sent_by_path("/p/WhatsApp Images/Sent/a.jpg"), Some(true));
         assert_eq!(crate::whatsapp::sent_by_path("/p/WhatsApp Images/Private/a.jpg"), Some(false));
         assert_eq!(crate::whatsapp::sent_by_path("/p/DCIM/Sent/a.jpg"), None);
+        assert_eq!(crate::devices::guess_owner("Alex's Pixel 8").as_deref(), Some("Alex"));
+        assert_eq!(crate::devices::guess_owner("Nora’s Galaxy").as_deref(), Some("Nora"));
+        assert_eq!(crate::devices::guess_owner("Old phone"), None);
+
         let conn = db::open_in_memory().unwrap();
-        let src = source(&conn, "Pixel");
-        let (a, b) = (asset(&conn, 1, 1), asset(&conn, 2, 2));
-        occ(&conn, a, src, "/p/WhatsApp Images/Sent/a.jpg", 1);
-        occ(&conn, b, src, "/p/WhatsApp Images/b.jpg", 2);
+        let (pixel, galaxy) = (source(&conn, "Alex's Pixel"), source(&conn, "Family Galaxy"));
+        crate::devices::set_owner(&conn, pixel, "Alex").unwrap();
+        crate::devices::set_owner(&conn, galaxy, " Nora ").unwrap();
+        // a: Alex sent it. b: Alex received it. c: Alex sent it, Nora received the same photo.
+        let (a, b, c) = (asset(&conn, 1, 1), asset(&conn, 2, 2), asset(&conn, 3, 3));
+        occ(&conn, a, pixel, "/p/WhatsApp Images/Sent/a.jpg", 1);
+        occ(&conn, b, pixel, "/p/WhatsApp Images/b.jpg", 2);
+        occ(&conn, c, pixel, "/p/WhatsApp Images/Sent/c.jpg", 3);
+        occ(&conn, c, galaxy, "/q/WhatsApp Images/c.jpg", 3);
         conn.execute("UPDATE occurrences SET from_me = CASE WHEN source_path LIKE '%/Sent/%' THEN 1 ELSE 0 END", []).unwrap();
-        let ids = |d: &str| get_items(&conn, 0, 100, &Filter { direction: Some(d.into()), ..Default::default() }).unwrap().into_iter().map(|i| (i.id, i.direction)).collect::<Vec<_>>();
-        assert_eq!(ids("sent"), vec![(a, Some("sent".to_string()))]);
-        assert_eq!(ids("received"), vec![(b, Some("received".to_string()))]);
+        let ids = |d: Option<&str>, p: Option<i64>| -> Vec<i64> {
+            let mut v: Vec<i64> = get_items(&conn, 0, 100, &Filter { direction: d.map(Into::into), phone_id: p, ..Default::default() }).unwrap().into_iter().map(|i| i.id).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(ids(Some("sent"), None), vec![a, c]);
+        assert_eq!(ids(Some("received"), None), vec![b, c]);
+        assert_eq!(ids(Some("received"), Some(galaxy)), vec![c], "received on Nora's phone");
+        assert_eq!(ids(Some("sent"), Some(galaxy)), Vec::<i64>::new(), "Nora sent nothing, even though Alex sent c");
+        assert_eq!(ids(None, Some(pixel)), vec![a, b, c]);
+        let item = get_items(&conn, 0, 100, &Filter::default()).unwrap().into_iter().find(|i| i.id == c).unwrap();
+        let mut got = item.wa_dirs.clone();
+        got.sort_by(|x, y| x.direction.cmp(&y.direction));
+        assert_eq!(got, vec![WaDir { direction: "received".into(), owner: Some("Nora".into()) }, WaDir { direction: "sent".into(), owner: Some("Alex".into()) }]);
     }
 }

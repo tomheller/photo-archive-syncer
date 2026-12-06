@@ -1,6 +1,6 @@
 // Phones: what is plugged in, which are set up, and the one sync that may run at a time.
-import { inTauri, devicesList, deviceRegister, deviceRename, deviceSetRoots, deviceSync, onDevicesChanged, type DevicesView, type DeviceInfo, type DeviceRoot, type SyncSummary } from '#lib/api';
-import { mockDevices, mockRegister, mockRename, mockSetRoots, mockFinishSync } from '#lib/mock/devices';
+import { inTauri, devicesList, deviceRegister, deviceRename, sourceSetOwner, deviceSetRoots, deviceSync, onDevicesChanged, type DevicesView, type DeviceInfo, type DeviceRoot, type SyncSummary } from '#lib/api';
+import { mockDevices, mockRegister, mockRename, mockSetOwner, mockSetRoots, mockFinishSync } from '#lib/mock/devices';
 import { jobs } from '#lib/jobs.svelte';
 
 export type SyncOutcome = { at: number; summary: SyncSummary | null; error: string | null; cancelled: boolean };
@@ -100,6 +100,11 @@ class Devices {
     this.error = null;
     try { await (inTauri ? deviceRegister(d.serial, name) : mockRegister(d.serial, name)); await this.load(); return true; }
     catch (e) { this.error = String(e); return false; }
+  }
+  async setOwner(id: number, owner: string) {
+    this.error = null;
+    try { await (inTauri ? sourceSetOwner(id, owner) : mockSetOwner(id, owner)); await this.load(); }
+    catch (e) { this.error = String(e); }
   }
   async rename(id: number, name: string) {
     this.error = null;

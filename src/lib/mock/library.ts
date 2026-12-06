@@ -47,7 +47,10 @@ function matching(f: Filter): number[] {
     if (!!f.trashed !== trashed.has(i)) continue;
     if (f.favoritesOnly && !favs.has(i)) continue;
     if (f.hideWhatsapp && chatState.isWa(i)) continue;
-    if (f.direction && chatState.directionOf(i) !== f.direction) continue;
+    if (f.direction || f.phoneId !== undefined) {
+      const hit = chatState.waDirs(i).some((w) => (!f.direction || w.direction === f.direction) && (f.phoneId === undefined || chatState.owners[f.phoneId] === w.owner));
+      if (!hit) continue;
+    }
     if (f.chatId !== undefined && chatState.chatOf(i) !== f.chatId) continue;
     if (f.unsorted && !(chatState.isWa(i) && chatState.chatOf(i) === null)) continue;
     if (f.kind && (f.kind === 'video') !== isVideo(i)) continue;
@@ -91,7 +94,7 @@ export function mockItem(i: number): Item {
     `radial-gradient(circle at 32% 36%,${b},${a} 42%,${c})`, `linear-gradient(200deg,${a},${b} 46%,${c} 46%,${a})`][i % 4];
   const video = isVideo(i);
   return { id: i + 1, kind: video ? 'video' : 'photo', favorite: favs.has(i), hasThumb: false, width: 4032, height: 3024,
-    durationMs: video ? 8000 + (h % 50000) : null, takenAtUtc: d.midnight + 9 * 3600 + (i - d.start) * 600, utcOffsetMin: 0, bg, inferred: tripState.inferred(i), whatsapp: chatState.isWa(i), chat: chatNameOf(i), direction: chatState.directionOf(i) };
+    durationMs: video ? 8000 + (h % 50000) : null, takenAtUtc: d.midnight + 9 * 3600 + (i - d.start) * 600, utcOffsetMin: 0, bg, inferred: tripState.inferred(i), whatsapp: chatState.isWa(i), chat: chatNameOf(i), waDirs: chatState.waDirs(i) };
 }
 
 export function mockItems(offset: number, limit: number, f: Filter = {}): Item[] {

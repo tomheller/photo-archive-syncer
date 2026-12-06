@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { ui } from '#lib/ui.svelte';
   import { inTauri, listSources, type SourceInfo } from '#lib/api';
+  import { devices } from '#lib/devices.svelte';
 
   type Props = { onclose: () => void; showFavoritesToggle?: boolean; chatView?: boolean };
   let { onclose, showFavoritesToggle = true, chatView = false }: Props = $props();
@@ -10,6 +11,7 @@
 
   onMount(() => {
     if (inTauri) listSources().then((s) => (sources = s), () => {});
+    void devices.load();
     root.focus();
   });
   const kinds = [
@@ -19,9 +21,11 @@
   ] as const;
   const directions = [
     { id: undefined, label: 'All' },
-    { id: 'sent', label: 'Sent by me' },
+    { id: 'sent', label: 'Sent' },
     { id: 'received', label: 'Received' }
   ] as const;
+  // Whose phone: the owner if set, with the phone's name so two people on one account stay distinguishable.
+  const phones = $derived((devices.view?.devices ?? []).filter((d) => d.sourceId !== null).map((d) => ({ id: d.sourceId as number, label: d.owner ? `${d.owner} · ${d.model ?? d.name}` : d.name })));
 </script>
 
 <svelte:window onkeydown={(e) => e.key === 'Escape' && onclose()} onpointerdown={(e) => { if (!root.contains(e.target as Node) && !(e.target as HTMLElement).closest('[data-filter-btn]')) onclose(); }} />
@@ -44,6 +48,14 @@
       {/each}
     </div>
   </div>
+  {#if phones.length > 1}
+    <div class="fx wrap g4" style="padding:6px 0 4px" role="group" aria-label="Whose phone">
+      <button class="chip" class:on={ui.filter.phoneId === undefined} onclick={() => (ui.filter.phoneId = undefined)}>Any phone</button>
+      {#each phones as p (p.id)}
+        <button class="chip" class:on={ui.filter.phoneId === p.id} aria-pressed={ui.filter.phoneId === p.id} onclick={() => (ui.filter.phoneId = p.id)}>{p.label}</button>
+      {/each}
+    </div>
+  {/if}
   {#if !chatView}<h4>Show</h4>{/if}
   {#if showFavoritesToggle && !chatView}
     <div class="row"><span>Favorites only</span><button class="sw" class:on={ui.filter.favoritesOnly} role="switch" aria-checked={ui.filter.favoritesOnly} aria-label="Favorites only" onclick={() => (ui.filter.favoritesOnly = !ui.filter.favoritesOnly)}></button></div>

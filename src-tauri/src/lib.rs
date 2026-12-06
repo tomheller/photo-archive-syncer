@@ -75,6 +75,7 @@ pub fn run() {
             commands::devices_list,
             commands::device_register,
             commands::device_rename,
+            commands::source_set_owner,
             commands::device_set_roots,
             commands::device_sync,
             commands::takeout_status,

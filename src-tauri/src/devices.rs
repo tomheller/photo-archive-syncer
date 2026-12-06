@@ -178,6 +178,8 @@ pub struct DeviceInfo {
     pub serial: String,
     pub model: Option<String>,
     pub name: String,
+    /// Whose phone it is ("Alex"), for "sent by Alex".
+    pub owner: Option<String>,
     /// "ready" | "unauthorized" | "offline" | "disconnected"
     pub state: String,
     pub registered: bool,
@@ -191,25 +193,25 @@ pub fn list(conn: &Connection, found: &[Found]) -> Result<Vec<DeviceInfo>> {
     let mut out: Vec<DeviceInfo> = vec![];
     let mut stmt = conn.prepare(
         "SELECT s.id, s.name, s.device_serial, s.device_model, s.last_sync_at, s.config_json,
-                (SELECT count(DISTINCT asset_id) FROM occurrences o WHERE o.source_id = s.id)
+                (SELECT count(DISTINCT asset_id) FROM occurrences o WHERE o.source_id = s.id), s.owner
          FROM sources s WHERE s.kind = 'phone' ORDER BY s.name",
     )?;
     let rows = stmt.query_map([], |r| {
-        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, Option<i64>>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, i64>(6)?))
+        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, Option<i64>>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, i64>(6)?, r.get::<_, Option<String>>(7)?))
     })?;
     for row in rows {
-        let (id, name, serial, model, last, cfg, items) = row?;
+        let (id, name, serial, model, last, cfg, items, owner) = row?;
         let serial = serial.unwrap_or_default();
         let state = found.iter().find(|f| f.serial == serial).map(|f| if f.state == "device" { "ready".to_string() } else { f.state.clone() }).unwrap_or_else(|| "disconnected".into());
         let roots = cfg.and_then(|c| serde_json::from_str::<Profile>(&c).ok()).map(|p| p.roots).unwrap_or_default();
-        out.push(DeviceInfo { source_id: Some(id), serial, model, name, state, registered: true, last_sync_at: last, items, roots });
+        out.push(DeviceInfo { source_id: Some(id), serial, model, name, owner, state, registered: true, last_sync_at: last, items, roots });
     }
     for f in found {
         if out.iter().any(|d| d.serial == f.serial) {
             continue;
         }
         let state = if f.state == "device" { "ready".to_string() } else { f.state.clone() };
-        out.push(DeviceInfo { source_id: None, serial: f.serial.clone(), model: f.model.clone(), name: f.model.clone().unwrap_or_else(|| f.serial.clone()), state, registered: false, last_sync_at: None, items: 0, roots: vec![] });
+        out.push(DeviceInfo { source_id: None, serial: f.serial.clone(), model: f.model.clone(), name: f.model.clone().unwrap_or_else(|| f.serial.clone()), owner: None, state, registered: false, last_sync_at: None, items: 0, roots: vec![] });
     }
     Ok(out)
 }
@@ -235,10 +237,27 @@ pub fn register(conn: &Connection, serial: &str, name: &str, model: Option<&str>
         return Ok(id);
     }
     conn.execute(
-        "INSERT INTO sources (kind, name, device_serial, device_model, config_json) VALUES ('phone', ?1, ?2, ?3, ?4)",
-        params![name, serial, model, serde_json::to_string(profile)?],
+        "INSERT INTO sources (kind, name, device_serial, device_model, config_json, owner) VALUES ('phone', ?1, ?2, ?3, ?4, ?5)",
+        params![name, serial, model, serde_json::to_string(profile)?, guess_owner(&name)],
     )?;
     Ok(conn.last_insert_rowid())
+}
+
+/// "Alex's Pixel 8" → Some("Alex").
+pub fn guess_owner(name: &str) -> Option<String> {
+    let i = name.find("'s ").or_else(|| name.find("’s "))?;
+    let o = name[..i].trim();
+    (!o.is_empty()).then(|| o.to_string())
+}
+
+/// Who the phone (or any source) belongs to. Empty clears it.
+pub fn set_owner(conn: &Connection, id: i64, owner: &str) -> Result<()> {
+    let o = owner.trim();
+    if o.chars().count() > 40 {
+        bail!("Use a short name for the owner.");
+    }
+    conn.execute("UPDATE sources SET owner = ?2 WHERE id = ?1", params![id, (!o.is_empty()).then_some(o)])?;
+    Ok(())
 }
 
 pub fn rename(conn: &Connection, id: i64, name: &str) -> Result<()> {
