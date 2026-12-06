@@ -110,7 +110,7 @@
       {#if detail?.occurrences.length}
         <h4 class="up" style="margin:20px 0 8px">Seen in</h4>
         {#each detail.occurrences as o (o.sourcePath)}
-          <div class="t12" style="padding:4px 0;word-break:break-all">{o.sourceName}{#if o.whatsapp} · WhatsApp{#if o.chat} · <b>{o.chat}</b>{:else} · no chat yet{/if}{/if}<div class="dim">{o.sourcePath}</div></div>
+          <div class="t12" style="padding:4px 0;word-break:break-all">{o.sourceName}{#if o.whatsapp} · WhatsApp{#if o.direction} · {o.direction === 'sent' ? 'sent by me' : 'received'}{/if}{#if o.chat} · <b>{o.chat}</b>{:else} · no chat yet{/if}{/if}<div class="dim">{o.sourcePath}</div></div>
         {/each}
       {/if}
     </aside>

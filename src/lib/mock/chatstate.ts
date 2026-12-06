@@ -16,6 +16,8 @@ export const chatState = {
   get: (id: number) => chats.get(id),
   /** About one item in nine came from WhatsApp. */
   isWa: (i: number) => hash(i) % 9 === 0,
+  /** Roughly a third of WhatsApp items were sent by the phone's owner. */
+  directionOf(i: number): 'sent' | 'received' | null { return this.isWa(i) ? (hash(i + 7919) % 3 === 0 ? 'sent' : 'received') : null; },
   chatOf(i: number): number | null {
     if (!this.isWa(i)) return null;
     const o = overrides.get(i);

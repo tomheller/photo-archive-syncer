@@ -9,7 +9,7 @@ export type Granularity = 'year' | 'month' | 'day';
 export type Filter = {
   favoritesOnly?: boolean; kind?: 'photo' | 'video'; hasLocation?: boolean;
   trashed?: boolean; hideWhatsapp?: boolean; sourceId?: number; stackDuplicates?: boolean;
-  tripId?: number; hideInferred?: boolean; chatId?: number; unsorted?: boolean;
+  tripId?: number; hideInferred?: boolean; chatId?: number; unsorted?: boolean; direction?: 'sent' | 'received';
 };
 export type SourceInfo = { id: number; kind: string; name: string; items: number };
 export type TrashStats = { count: number; bytes: number };
@@ -22,7 +22,7 @@ export type Item = {
   /** In a trip view: attached by date only, no location of its own. */
   inferred?: boolean;
   /** Has a copy from a WhatsApp folder, and the chat it belongs to if known. */
-  whatsapp?: boolean; chat?: string | null;
+  whatsapp?: boolean; chat?: string | null; direction?: 'sent' | 'received' | null;
   /** Browser-only placeholder fill (mock data). */
   bg?: string;
 };
@@ -30,7 +30,7 @@ export type Detail = {
   id: number; kind: 'photo' | 'video'; path: string; sizeBytes: number; width: number | null; height: number | null;
   durationMs: number | null; takenAtUtc: number; utcOffsetMin: number; takenAtSource: string;
   lat: number | null; lon: number | null; cameraMake: string | null; cameraModel: string | null; favorite: boolean;
-  occurrences: { sourceKind: string; sourceName: string; sourcePath: string; chat?: string | null; whatsapp?: boolean }[];
+  occurrences: { sourceKind: string; sourceName: string; sourcePath: string; chat?: string | null; whatsapp?: boolean; direction?: 'sent' | 'received' | null }[];
   trip?: { id: number; name: string } | null;
 };
 export type Summary = {

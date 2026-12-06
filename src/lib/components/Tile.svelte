@@ -34,7 +34,7 @@
       {/if}
       <span class="tr" data-act="favorite" title={item.favorite ? 'Remove from favorites' : 'Add to favorites'}><Icon name="heart" filled={item.favorite} /></span>
       <div class="bl">
-        {#if wa}<span class="wab" title={item.chat ? `WhatsApp · ${item.chat}` : 'WhatsApp · no chat yet'}><Icon name="chat" /><u></u></span>{/if}
+        {#if wa}<span class="wab" title={`WhatsApp${item.direction === 'sent' ? ' · sent by me' : item.direction === 'received' ? ' · received' : ''} · ${item.chat ?? 'no chat yet'}`}><Icon name="chat" /><u></u></span>{/if}
         {#if item.favorite}<span class="hrt"><Icon name="heart" filled /></span>{/if}
       </div>
       {#if stack || item.kind === 'video'}

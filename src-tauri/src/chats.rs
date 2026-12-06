@@ -199,7 +199,7 @@ mod tests {
         c.execute_batch(
             "CREATE TABLE jid (_id INTEGER PRIMARY KEY, raw_string TEXT);
              CREATE TABLE chat (_id INTEGER PRIMARY KEY, jid_row_id INTEGER, subject TEXT);
-             CREATE TABLE message (_id INTEGER PRIMARY KEY, chat_row_id INTEGER);
+             CREATE TABLE message (_id INTEGER PRIMARY KEY, chat_row_id INTEGER, from_me INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE message_media (message_row_id INTEGER, file_path TEXT, file_size INTEGER);",
         )
         .unwrap();
@@ -207,7 +207,7 @@ mod tests {
             c.execute("INSERT OR IGNORE INTO jid (raw_string) VALUES (?1)", [jid]).unwrap();
             let jid_row: i64 = c.query_row("SELECT _id FROM jid WHERE raw_string = ?1", [jid], |r| r.get(0)).unwrap();
             c.execute("INSERT OR IGNORE INTO chat (_id, jid_row_id, subject) VALUES (?1, ?1, ?2)", params![jid_row, subject]).unwrap();
-            c.execute("INSERT INTO message (_id, chat_row_id) VALUES (?1, ?2)", params![mid, jid_row]).unwrap();
+            c.execute("INSERT INTO message (_id, chat_row_id, from_me) VALUES (?1, ?2, ?3)", params![mid, jid_row, path.contains("/Sent/") as i64]).unwrap();
             c.execute("INSERT INTO message_media VALUES (?1, ?2, ?3)", params![mid, path, size]).unwrap();
         }
         p
@@ -285,7 +285,7 @@ mod tests {
         let (a, b, c) = (asset(&conn, 1, 1), asset(&conn, 2, 2), asset(&conn, 3, 3));
         // folder layout differs from what the database says: found by file name and size
         occ(&conn, a, p, &format!("{WA}/Images/IMG-1.jpg"), 1001);
-        // same name and size in two chats: cannot tell, stays Unsorted
+        // same name and size in two chats (forwarded): earliest message wins, and it is counted
         occ(&conn, b, p, &format!("{WA}/Images/IMG-2.jpg"), 1002);
         // same path in two chats (forwarded): earliest message wins, and it is counted
         occ(&conn, c, p, &format!("{WA}/WhatsApp Images/IMG-3.jpg"), 1003);
@@ -297,10 +297,10 @@ mod tests {
             (5, "5555@s.whatsapp.net", None, "Media/WhatsApp Images/IMG-3.jpg", 1003),
         ]);
         let s = resolve_from_db(&mut conn, None, &db_file, &no_contacts()).unwrap();
-        assert_eq!((s.matched, s.matched_by_name, s.ambiguous, s.still_unsorted), (1, 1, 1, 1), "{s:?}");
+        assert_eq!((s.matched, s.matched_by_name, s.ambiguous, s.still_unsorted), (1, 2, 2, 0), "{s:?}");
         let chat_of = |asset: i64| -> Option<String> { conn.query_row("SELECT c.display_name FROM occurrences o JOIN chats c ON c.id = o.chat_id WHERE o.asset_id = ?1", [asset], |r| r.get(0)).ok() };
         assert_eq!(chat_of(a).as_deref(), Some("+1111"));
-        assert_eq!(chat_of(b), None);
+        assert_eq!(chat_of(b).as_deref(), Some("+2222"));
         assert_eq!(chat_of(c).as_deref(), Some("+4444"));
     }
 
@@ -371,5 +371,45 @@ mod tests {
         assert!(!shown.contains(&only_wa) && shown.contains(&both) && shown.contains(&camera));
         let all = get_items(&conn, 0, 10, &Filter::default()).unwrap();
         assert_eq!(all.iter().filter(|i| i.whatsapp).count(), 2, "the badge shows on anything that has a WhatsApp copy");
+    }
+
+    #[test]
+    fn direction_comes_from_the_message_and_falls_back_to_the_folder() {
+        let dir = TempDir::new().unwrap();
+        let mut conn = db::open_in_memory().unwrap();
+        let src = source(&conn, "Pixel");
+        let (sent, got, unknown) = (asset(&conn, 1, 1), asset(&conn, 2, 2), asset(&conn, 3, 3));
+        occ(&conn, sent, src, &format!("{WA}/WhatsApp Images/Sent/IMG-20240101-WA0001.jpg"), 1001);
+        occ(&conn, got, src, &format!("{WA}/WhatsApp Images/IMG-20240102-WA0002.jpg"), 1002);
+        occ(&conn, unknown, src, &format!("{WA}/WhatsApp Images/IMG-20240103-WA0003.jpg"), 1003); // not in the backup
+        let db_file = msgstore(&dir, &[
+            (1, "41791234567@s.whatsapp.net", None, "Media/WhatsApp Images/Sent/IMG-20240101-WA0001.jpg", 1001),
+            (2, "41791234567@s.whatsapp.net", None, "Media/WhatsApp Images/IMG-20240102-WA0002.jpg", 1002),
+        ]);
+        let dir_of = |conn: &Connection, id: i64| -> Option<i64> { conn.query_row("SELECT from_me FROM occurrences WHERE asset_id = ?1", [id], |r| r.get(0)).unwrap() };
+        resolve_from_db(&mut conn, None, &db_file, &no_contacts()).unwrap();
+        assert_eq!((dir_of(&conn, sent), dir_of(&conn, got)), (Some(1), Some(0)));
+        // The backup wins over the folder: it says this one in the plain folder was sent.
+        conn.execute("UPDATE occurrences SET from_me = 0, chat_id = NULL WHERE asset_id = ?1", [sent]).unwrap();
+        resolve_from_db(&mut conn, None, &db_file, &no_contacts()).unwrap();
+        assert_eq!(dir_of(&conn, sent), Some(1));
+        assert!(dir_of(&conn, unknown).is_none() || dir_of(&conn, unknown) == Some(0));
+    }
+
+    #[test]
+    fn direction_is_detected_at_import_and_filterable() {
+        use crate::query::{get_items, Filter};
+        assert_eq!(crate::whatsapp::sent_by_path("/p/WhatsApp Images/Sent/a.jpg"), Some(true));
+        assert_eq!(crate::whatsapp::sent_by_path("/p/WhatsApp Images/Private/a.jpg"), Some(false));
+        assert_eq!(crate::whatsapp::sent_by_path("/p/DCIM/Sent/a.jpg"), None);
+        let conn = db::open_in_memory().unwrap();
+        let src = source(&conn, "Pixel");
+        let (a, b) = (asset(&conn, 1, 1), asset(&conn, 2, 2));
+        occ(&conn, a, src, "/p/WhatsApp Images/Sent/a.jpg", 1);
+        occ(&conn, b, src, "/p/WhatsApp Images/b.jpg", 2);
+        conn.execute("UPDATE occurrences SET from_me = CASE WHEN source_path LIKE '%/Sent/%' THEN 1 ELSE 0 END", []).unwrap();
+        let ids = |d: &str| get_items(&conn, 0, 100, &Filter { direction: Some(d.into()), ..Default::default() }).unwrap().into_iter().map(|i| (i.id, i.direction)).collect::<Vec<_>>();
+        assert_eq!(ids("sent"), vec![(a, Some("sent".to_string()))]);
+        assert_eq!(ids("received"), vec![(b, Some("received".to_string()))]);
     }
 }

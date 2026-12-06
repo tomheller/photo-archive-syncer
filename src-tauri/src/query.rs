@@ -27,6 +27,8 @@ pub struct Filter {
     pub chat_id: Option<i64>,
     /// Only WhatsApp items with no chat yet.
     pub unsorted: bool,
+    /// WhatsApp items the phone's owner "sent" or "received".
+    pub direction: Option<String>,
 }
 
 impl Filter {
@@ -67,6 +69,11 @@ impl Filter {
         }
         if let Some(chat) = self.chat_id {
             sql.push_str(&format!(" AND EXISTS (SELECT 1 FROM occurrences o WHERE o.asset_id = assets.id AND o.chat_id = {chat})"));
+        }
+        match self.direction.as_deref() {
+            Some("sent") => sql.push_str(" AND EXISTS (SELECT 1 FROM occurrences o WHERE o.asset_id = assets.id AND o.wa = 1 AND o.from_me = 1)"),
+            Some("received") => sql.push_str(" AND EXISTS (SELECT 1 FROM occurrences o WHERE o.asset_id = assets.id AND o.wa = 1 AND o.from_me = 0)"),
+            _ => {}
         }
         if self.unsorted {
             sql.push_str(" AND ");
@@ -137,6 +144,8 @@ pub struct Item {
     /// Has a copy from a WhatsApp folder, and the chat's name if known.
     pub whatsapp: bool,
     pub chat: Option<String>,
+    /// "sent" or "received" for WhatsApp items (sent wins if the file was both).
+    pub direction: Option<String>,
 }
 
 pub fn get_items(conn: &Connection, offset: i64, limit: i64, f: &Filter) -> Result<Vec<Item>> {
@@ -160,7 +169,8 @@ pub fn get_items(conn: &Connection, offset: i64, limit: i64, f: &Filter) -> Resu
     let sql = format!(
         "SELECT id, kind, is_favorite, has_thumb, width, height, duration_ms, taken_at_utc, utc_offset_min, {stack_cols}, {inferred_col},
                 EXISTS (SELECT 1 FROM occurrences o WHERE o.asset_id = assets.id AND o.wa = 1),
-                (SELECT coalesce(c.alias, c.display_name) FROM occurrences o JOIN chats c ON c.id = o.chat_id WHERE o.asset_id = assets.id ORDER BY o.id LIMIT 1)
+                (SELECT coalesce(c.alias, c.display_name) FROM occurrences o JOIN chats c ON c.id = o.chat_id WHERE o.asset_id = assets.id ORDER BY o.id LIMIT 1),
+                (SELECT CASE max(o.from_me) WHEN 1 THEN 'sent' WHEN 0 THEN 'received' END FROM occurrences o WHERE o.asset_id = assets.id AND o.wa = 1)
          FROM assets WHERE {wh} ORDER BY {order} LIMIT ? OFFSET ?"
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -180,6 +190,7 @@ pub fn get_items(conn: &Connection, offset: i64, limit: i64, f: &Filter) -> Resu
             inferred: r.get::<_, i64>(11)? != 0,
             whatsapp: r.get::<_, i64>(12)? != 0,
             chat: r.get(13)?,
+            direction: r.get(14)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -197,6 +208,7 @@ pub struct Occurrence {
     pub source_path: String,
     pub chat: Option<String>,
     pub whatsapp: bool,
+    pub direction: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -244,11 +256,11 @@ pub fn get_detail(conn: &Connection, id: i64) -> Result<Detail> {
         },
     )?;
     let mut stmt = conn.prepare(
-        "SELECT s.kind, s.name, o.source_path, coalesce(c.alias, c.display_name), o.wa FROM occurrences o JOIN sources s ON s.id = o.source_id
+        "SELECT s.kind, s.name, o.source_path, coalesce(c.alias, c.display_name), o.wa, CASE o.from_me WHEN 1 THEN 'sent' WHEN 0 THEN 'received' END FROM occurrences o JOIN sources s ON s.id = o.source_id
          LEFT JOIN chats c ON c.id = o.chat_id WHERE o.asset_id = ?1 ORDER BY o.id",
     )?;
     d.occurrences = stmt
-        .query_map([id], |r| Ok(Occurrence { source_kind: r.get(0)?, source_name: r.get(1)?, source_path: r.get(2)?, chat: r.get(3)?, whatsapp: r.get::<_, i64>(4)? != 0 }))?
+        .query_map([id], |r| Ok(Occurrence { source_kind: r.get(0)?, source_name: r.get(1)?, source_path: r.get(2)?, chat: r.get(3)?, whatsapp: r.get::<_, i64>(4)? != 0, direction: r.get(5)? }))?
         .collect::<rusqlite::Result<_>>()?;
     d.trip = crate::geo::trip_of(conn, id)?.map(|(id, name)| TripRef { id, name });
     Ok(d)
@@ -438,7 +450,7 @@ mod tests {
         assert_eq!(set_favorite(&conn, &[1, 3], true).unwrap(), 2);
         let d = get_detail(&conn, 1).unwrap();
         assert!(d.favorite);
-        assert_eq!(d.occurrences, vec![Occurrence { source_kind: "folder".into(), source_name: "/photos".into(), source_path: "/photos/a.jpg".into(), chat: None, whatsapp: false }]);
+        assert_eq!(d.occurrences, vec![Occurrence { source_kind: "folder".into(), source_name: "/photos".into(), source_path: "/photos/a.jpg".into(), chat: None, whatsapp: false, direction: None }]);
         set_favorite(&conn, &[1], false).unwrap();
         assert!(!get_detail(&conn, 1).unwrap().favorite);
         assert_eq!(set_favorite(&conn, &[], true).unwrap(), 0);

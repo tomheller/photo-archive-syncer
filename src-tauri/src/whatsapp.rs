@@ -7,7 +7,7 @@
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OpenFlags};
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
@@ -16,6 +16,11 @@ pub fn is_whatsapp_path(path: &str) -> bool {
     let p = path.to_ascii_lowercase();
     // Also folders copied off a phone by hand: "WhatsApp Images", "WhatsApp Video Alex", ...
     p.contains("/whatsapp/media/") || p.contains("/whatsapp business/media/") || p.contains("com.whatsapp") || p.split('/').any(|c| c.starts_with("whatsapp images") || c.starts_with("whatsapp video") || c.starts_with("whatsapp animated gifs"))
+}
+
+/// WhatsApp keeps files you sent in a `Sent` subfolder. `None` when the file is not a WhatsApp one.
+pub fn sent_by_path(path: &str) -> Option<bool> {
+    is_whatsapp_path(path).then(|| path.split('/').any(|c| c.eq_ignore_ascii_case("sent")))
 }
 
 /// The part WhatsApp's database uses: the path below the `Media/` folder, e.g. `WhatsApp Images/Sent/IMG-1.jpg`.
@@ -126,13 +131,14 @@ struct Row {
     size: Option<i64>,
     jid: String,
     subject: Option<String>,
+    from_me: bool,
 }
 
 fn read_messages(db: &Path) -> Result<Vec<Row>> {
     let src = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).with_context(|| format!("cannot open {}", db.display()))?;
     let mut stmt = src
         .prepare(
-            "SELECT mm.file_path, mm.file_size, j.raw_string, c.subject
+            "SELECT mm.file_path, mm.file_size, j.raw_string, c.subject, m.from_me
              FROM message_media mm
              JOIN message m ON m._id = mm.message_row_id
              JOIN chat c ON c._id = m.chat_row_id
@@ -141,7 +147,7 @@ fn read_messages(db: &Path) -> Result<Vec<Row>> {
              ORDER BY m._id",
         )
         .map_err(|_| anyhow::anyhow!("This does not look like a WhatsApp message database, or it is in an older format that is not supported yet."))?;
-    let rows = stmt.query_map([], |r| Ok(Row { file_path: r.get(0)?, size: r.get(1).ok(), jid: r.get(2)?, subject: r.get(3)? }))?;
+    let rows = stmt.query_map([], |r| Ok(Row { file_path: r.get(0)?, size: r.get(1).ok(), jid: r.get(2)?, subject: r.get(3)?, from_me: r.get::<_, i64>(4)? != 0 }))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -204,10 +210,10 @@ pub fn resolve_from_db(conn: &mut Connection, source_id: Option<i64>, msgstore: 
         let mut hit: Option<Vec<usize>> = key.as_ref().and_then(|k| by_path.get(&k.to_ascii_lowercase()).cloned());
         let mut by_filename = false;
         if hit.is_none() {
-            // The folder layout differs between WhatsApp versions; fall back to file name + size, but only if unambiguous.
+            // The folder layout differs between WhatsApp versions (and hand-copied folders have none): fall back to file name + size.
+            // A file forwarded to several chats shares both, so more than one chat can match; the earliest message wins, as for paths.
             let cands: Vec<usize> = by_name.get(&file_name(&path).to_ascii_lowercase()).map(|v| v.iter().copied().filter(|&i| rows[i].size == Some(size)).collect()).unwrap_or_default();
-            let chats: HashSet<&str> = cands.iter().map(|&i| rows[i].jid.as_str()).collect();
-            if chats.len() == 1 {
+            if !cands.is_empty() {
                 hit = Some(cands);
                 by_filename = true;
             }
@@ -226,7 +232,8 @@ pub fn resolve_from_db(conn: &mut Connection, source_id: Option<i64>, msgstore: 
             }
         };
         if let Some(c) = chat {
-            tx.execute("UPDATE occurrences SET chat_id = ?2 WHERE id = ?1", params![occ, c])?;
+            // The message knows better than the folder who sent it.
+            tx.execute("UPDATE occurrences SET chat_id = ?2, from_me = ?3 WHERE id = ?1", params![occ, c, first.from_me as i64])?;
             if by_filename { sum.matched_by_name += 1 } else { sum.matched += 1 }
         }
     }
@@ -308,6 +315,8 @@ mod tests {
         println!("WhatsApp occurrences: {total}\nsummary: {sum:?}");
         let named: i64 = conn.query_row("SELECT count(*) FROM chats WHERE display_name NOT LIKE '+%'", [], |r| r.get(0)).unwrap();
         let chats: i64 = conn.query_row("SELECT count(*) FROM chats", [], |r| r.get(0)).unwrap();
+        let dir_count = |v: &str| -> i64 { conn.query_row(&format!("SELECT count(*) FROM occurrences WHERE wa = 1 AND from_me {v}"), [], |r| r.get(0)).unwrap() };
+        println!("direction: sent {} / received {} / unknown {}", dir_count("= 1"), dir_count("= 0"), dir_count("IS NULL"));
         println!("WhatsApp occurrences: {total}\nsummary: {sum:?}\nchats: {chats} ({named} with a contact name)\nattributed: {:.1}%", 100.0 * (sum.matched + sum.matched_by_name) as f64 / total.max(1) as f64);
     }
 }

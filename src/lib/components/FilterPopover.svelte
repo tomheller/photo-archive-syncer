@@ -3,8 +3,8 @@
   import { ui } from '#lib/ui.svelte';
   import { inTauri, listSources, type SourceInfo } from '#lib/api';
 
-  type Props = { onclose: () => void; showFavoritesToggle?: boolean };
-  let { onclose, showFavoritesToggle = true }: Props = $props();
+  type Props = { onclose: () => void; showFavoritesToggle?: boolean; chatView?: boolean };
+  let { onclose, showFavoritesToggle = true, chatView = false }: Props = $props();
   let sources = $state<SourceInfo[]>([]);
   let root: HTMLDivElement;
 
@@ -16,6 +16,11 @@
     { id: undefined, label: 'All' },
     { id: 'photo', label: 'Photos' },
     { id: 'video', label: 'Videos' }
+  ] as const;
+  const directions = [
+    { id: undefined, label: 'All' },
+    { id: 'sent', label: 'Sent by me' },
+    { id: 'received', label: 'Received' }
   ] as const;
 </script>
 
@@ -31,13 +36,23 @@
       {/each}
     </div>
   </div>
-  <h4>Show</h4>
-  {#if showFavoritesToggle}
+  <h4>WhatsApp</h4>
+  <div class="row">
+    <div class="seg sm" role="group" aria-label="Sent or received">
+      {#each directions as d (d.label)}
+        <button class:on={ui.filter.direction === d.id} aria-pressed={ui.filter.direction === d.id} onclick={() => (ui.filter.direction = d.id)}>{d.label}</button>
+      {/each}
+    </div>
+  </div>
+  {#if !chatView}<h4>Show</h4>{/if}
+  {#if showFavoritesToggle && !chatView}
     <div class="row"><span>Favorites only</span><button class="sw" class:on={ui.filter.favoritesOnly} role="switch" aria-checked={ui.filter.favoritesOnly} aria-label="Favorites only" onclick={() => (ui.filter.favoritesOnly = !ui.filter.favoritesOnly)}></button></div>
   {/if}
+  {#if !chatView}
   <div class="row"><span class="fx ai g8"><i class="dot" style="background:var(--wa)"></i>WhatsApp media</span><button class="sw" class:on={!ui.filter.hideWhatsapp} role="switch" aria-checked={!ui.filter.hideWhatsapp} aria-label="Show WhatsApp media" onclick={() => (ui.filter.hideWhatsapp = !ui.filter.hideWhatsapp)}></button></div>
   <div class="row"><span>Has location</span><button class="sw" class:on={ui.filter.hasLocation} role="switch" aria-checked={ui.filter.hasLocation} aria-label="Has location" onclick={() => (ui.filter.hasLocation = !ui.filter.hasLocation)}></button></div>
-  {#if sources.length}
+  {/if}
+  {#if sources.length && !chatView}
     <h4>Source</h4>
     <div class="fx wrap g4" style="padding:4px 0 6px">
       <button class="chip" class:on={ui.filter.sourceId === undefined} onclick={() => (ui.filter.sourceId = undefined)}>All</button>

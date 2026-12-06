@@ -17,10 +17,14 @@ The resolver (`whatsapp.rs`) reads a decrypted `msgstore.db`. Decrypting (1.1) a
 | 1.5 | "Re-resolve chats" job after sync, or once 1Password unlocks | Single job runner; resolve is currently a manual dialog. | Runs automatically, never blocks sync, safe to repeat. |
 | 1.6 | Contact-name lookup on a real device | `Adb::contacts()` parses `content query` output from memory of the format; unverified. | Checked on two phones; format drift covered by a fixture. |
 | 1.7 | Schema coverage: WhatsApp Business, older `msgstore` layouts | The resolver assumes modern `message_media` → `message` → `chat` → `jid`. | Resolver detects the layout and fails with a clear message, or handles Business (`com.whatsapp.w4b`) and the pre-2022 schema. |
-| 1.8 | Attribution accuracy on a real backup | Measured on a real backup: most files are attributed, some stay unsorted and were not diagnosed. | Find out why and reach the 95 % target of the plan, or record why it can't. |
+| 1.8 | Attribution accuracy on a real backup | First run on a real backup: about 90 %; after the fix, all of them. The misses were all files forwarded to several chats (same name and size), which the name fallback skipped; they now go to the earliest message's chat. Re-measure (expect ~100 % on this data). Still to do: a larger or messier real library, and a way to show a forwarded file in every chat it was sent to (one chat per file today). | Number re-recorded here; multi-chat display decided. |
 | 1.9 | Chat rules for Unsorted (e.g. "everything from folder X goes to chat Y") | Nice-to-have; manual "Move to chat" and merge exist. | Rules UI plus a re-run that never overrides manual choices. |
 | 1.10 | Sidebar badge for Unsorted count | Cosmetic. | Badge on Chats when Unsorted > 0. |
 | 1.11 | Chat avatars / member lists | Not in the data we read. | Only if a use appears. |
+| 1.12 | Sent/received: group chats show who sent a received file | Direction (sent by me / received) is stored and filterable; the sender inside a group is not. | Optional: `message.sender_jid_row_id` → "received from Maya" in the viewer. |
+| 1.13 | Direction for items the backup does not know | Falls back to the folder (`Sent/` = sent). Unknown only for non-WhatsApp items. | Nothing needed unless WhatsApp changes its folders. |
+
+**Not yet run in the desktop window.** The attribution numbers above come from an automated test that imports the real folders into a temporary library and runs the same resolver code the app calls. Nobody has yet clicked through "Match from backup…" in the real app (native file pickers, 1Password prompt). Note the 1Password desktop approval for `op` lapses after a short while; the app reports that as "1Password did not answer in time".
 
 ## 2. Phone sync and devices (M6)
 
