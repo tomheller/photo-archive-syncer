@@ -7,6 +7,9 @@ export default defineConfig({
   plugins: [
     sveltekit({
       preprocess: vitePreprocess(),
+      // Component styles are injected by the component itself instead of through virtual CSS modules, which the dev server
+      // sometimes failed to produce ("failed to load virtual css module"), leaving Vite to read the .svelte file as CSS.
+      compilerOptions: { css: 'injected' },
       adapter: adapter({ fallback: 'index.html' })
     })
   ],
