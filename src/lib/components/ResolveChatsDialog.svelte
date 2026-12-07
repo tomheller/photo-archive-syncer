@@ -49,6 +49,16 @@
     } catch (e) { err = String(e instanceof Error ? e.message : e); }
     fetching = false;
   }
+  // Opening the dialog (or picking another phone) with the phone plugged in fetches the newest backup by itself. When the copy
+  // from an earlier sync is already current, nothing is transferred. A file the user chose by hand is left alone.
+  const tried = new Set<number>();
+  $effect(() => {
+    const id = sourceId;
+    if (!inTauri || id === null || !plugged || fetching || tried.has(id)) return;
+    if (backup !== null && pulledFrom === null) return;
+    tried.add(id);
+    void fetchFromPhone();
+  });
   const why = $derived(!backup ? 'Choose a backup file, or copy it from the phone.' : !plainDb && !reference.trim() ? 'Enter where the key is in 1Password.' : '');
   async function chooseBackup() { const p = await pickDatabase(); if (p) { backup = p; pulledFrom = null; } }
   async function chooseContacts() { const p = await pickContacts(); if (p) contacts = p; }
@@ -93,7 +103,7 @@
       {/if}
 
       <label class="t12 dim lbl" for="rc-db">Backup file</label>
-      <div class="fx ai g8"><span id="rc-db" class="grow path">{backup ? base(backup) : 'None chosen'}{#if pulledFrom !== null} <span class="faint">· copied from the phone</span>{/if}</span><button class="btn sm" onclick={chooseBackup}>Choose…</button></div>
+      <div class="fx ai g8"><span id="rc-db" class="grow path">{fetching ? 'Copying from the phone…' : backup ? base(backup) : 'None chosen'}{#if pulledFrom !== null} <span class="faint">· copied from the phone</span>{/if}</span><button class="btn sm" onclick={chooseBackup}>Choose…</button></div>
       <div class="faint t12">msgstore.db.crypt15, or an already decrypted .db</div>
       {#if !backup && sourceId !== null}
         <div class="fx ai g8" style="margin-top:6px">
