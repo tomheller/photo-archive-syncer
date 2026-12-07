@@ -11,5 +11,6 @@ export default defineConfig({
     })
   ],
   clearScreen: false,
-  server: { port: 1420, strictPort: true }
+  // no-store: a restarted dev server must not be asked for a component's CSS before the component itself (the webview's cache does that and causes "failed to load virtual css module")
+  server: { port: 1420, strictPort: true, headers: { 'Cache-Control': 'no-store' } }
 });
