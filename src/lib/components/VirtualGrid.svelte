@@ -181,7 +181,7 @@
   .vgs::-webkit-scrollbar { display: none; }
   .vgc { position: relative; }
   .vg :global(.sec) { box-sizing: border-box; padding: 0 0 10px; align-items: flex-end; background: var(--bg); }
-  .vg :global(.sec.pin) { position: absolute; top: 0; z-index: 4; pointer-events: none; }
+  .vg :global(.sec.pin) { position: absolute; top: 0; z-index: 4; pointer-events: none; box-sizing: border-box; max-width: calc(100% - 20px - 52px); }
   .vg :global(.sec.pin) { will-change: transform; }
   .vg :global(.tile.sel .ph) { filter: brightness(.75); }
   /* S opens the pile's review (see onkeydown) */

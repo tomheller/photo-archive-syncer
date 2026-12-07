@@ -124,7 +124,7 @@
 .tile .play .i{width:14px;height:14px;fill:currentColor;margin-left:2px}
 
 /* scrubber */
-.scrub{position:absolute;right:0;top:0;bottom:0;width:48px;z-index:5;user-select:none;-webkit-user-select:none;touch-action:none;cursor:pointer}
+.scrub{position:absolute;right:0;top:0;bottom:0;width:48px;z-index:6;background:var(--bg);user-select:none;-webkit-user-select:none;touch-action:none;cursor:pointer}
 .scrub:hover .rail{background:var(--text-faint)}
 .scrub .th{transition:transform var(--ease-hover),box-shadow var(--ease-hover)}
 .scrub:hover .th{box-shadow:0 0 0 3px var(--accent-soft)}

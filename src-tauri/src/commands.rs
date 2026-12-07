@@ -364,18 +364,21 @@ pub fn device_set_roots(id: i64, roots: Vec<devices::Root>, state: State<AppStat
 pub fn device_sync(id: i64, full: Option<bool>, app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
     let serial = devices::serial_of(&state.reader.lock().unwrap(), id).map_err(err)?;
     // adb when debugging is allowed, otherwise the phone's plain file-transfer (MTP) mode.
+    let mut via = "adb";
     let phone: Box<dyn devices::DeviceConnector + Send> = match adb_for(&serial) {
         Ok(adb) => Box::new(adb),
         Err(e) => {
             if !devices::mtp_devices().iter().any(|d| d.serial == serial) {
                 return Err(e);
             }
+            via = "mtp";
             Box::new(devices::MtpPhone::open(&serial).map_err(err)?)
         }
     };
     let work: Work = Box::new(move |conn, library, cancel, progress| {
         let s = devices::sync(conn, library, id, phone.as_ref(), full.unwrap_or(false), cancel, &mut |p| progress(p.done, p.total))?;
         let cancelled = s.import.cancelled;
+        let _ = db::set_setting(conn, &format!("transport.{id}"), via);
         Ok((with_trips(conn, serde_json::to_value(&s)?, cancelled), cancelled))
     });
     start_job(app, &state, "device_sync", serde_json::json!({ "sourceId": id }), true, work)

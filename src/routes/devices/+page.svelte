@@ -3,6 +3,7 @@
   import GooglePhotosCard from '#lib/components/GooglePhotosCard.svelte';
   import { devices } from '#lib/devices.svelte';
   import { dups } from '#lib/dups.svelte';
+  import WaKeyEditor from '#lib/components/WaKeyEditor.svelte';
   import type { DeviceInfo, DeviceRoot } from '#lib/api';
 
   const n = (v: number) => v.toLocaleString('en');
@@ -16,6 +17,15 @@
     if (m < 1440) return `Synced ${plural(Math.round(m / 60), 'hour')} ago`;
     return `Synced ${plural(Math.round(m / 1440), 'day')} ago`;
   }
+  // How the phone is reached: now if plugged in, otherwise how the last sync did it.
+  const how = (d: DeviceInfo) => {
+    const t = d.transport ?? d.lastTransport;
+    if (!t) return null;
+    const now = !!d.transport;
+    return t === 'mtp'
+      ? { label: 'File transfer', tip: (now ? 'Connected' : 'Last synced') + ' over plain USB file transfer (MTP). No USB debugging; SD card not included.' }
+      : { label: 'USB debugging', tip: (now ? 'Connected' : 'Last synced') + ' through adb (USB debugging).' };
+  };
   const status = (d: DeviceInfo) =>
     d.state === 'ready' ? { dot: 'ok', text: d.transport === 'mtp' ? 'Connected (file transfer)' : 'Connected' }
     : d.state === 'unauthorized' ? { dot: 'warn', text: 'Waiting for you to allow this computer on the phone' }
@@ -97,7 +107,8 @@
                     onchange={(e) => void devices.setOwner(sid, e.currentTarget.value)} />
                 </label>
               {/if}
-              <div class="fx ai g8 t12 dim"><i class="dot {st.dot}"></i><span>{st.text}</span>{#if d.model}<span class="faint">·</span><span>{d.model}</span>{/if}</div>
+              <div class="fx ai g8 t12 dim"><i class="dot {st.dot}"></i><span>{st.text}</span>{#if d.model}<span class="faint">·</span><span>{d.model}</span>{/if}
+                {#if how(d)}<span class="via" title={how(d)!.tip}>{how(d)!.label}</span>{/if}</div>
             </div>
             {#if d.registered}<div class="fx col" style="align-items:flex-end"><span class="m">{plural(d.items, 'item')}</span><span class="t11 dim">{ago(d.lastSyncAt)}</span></div>{/if}
           </div>
@@ -124,6 +135,8 @@
             {#if d.transport === 'mtp' && d.state === 'ready' && !p}
               <p class="t12 dim" style="margin:0">Connected in file-transfer mode. Keep the phone unlocked while it copies. The SD card is not included; USB debugging would add it and make syncing faster.</p>
             {/if}
+
+            <WaKeyEditor sourceId={d.sourceId!} />
 
             {#if p}
               <div class="fx col g8">
@@ -189,6 +202,7 @@
 </div>
 
 <style>
+  .via { padding: 1px 8px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); font-size: 11px; color: var(--text-dim); }
   .owner { height: 24px; padding: 0 8px; border-radius: var(--r-ctl); background: var(--surface-2); border: 1px solid var(--border); color: var(--text); font: inherit; width: 160px; }
   .owner::placeholder { color: var(--text-faint); }
   .dscroll { position: absolute; inset: 0; overflow-y: auto; padding: 24px 28px; display: flex; flex-direction: column; gap: 16px; }

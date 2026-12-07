@@ -286,6 +286,8 @@ impl DeviceConnector for Adb {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceInfo {
+    /// How the last finished sync reached the phone ("adb" or "mtp"), kept so the card can say so after unplugging.
+    pub last_transport: Option<String>,
     /// How the phone is connected right now: "adb", "mtp" or None.
     pub transport: Option<String>,
     /// The user's "only newer than" date for this phone, and the newest WhatsApp file already in the library (a sensible suggestion).
@@ -326,14 +328,15 @@ pub fn list(conn: &Connection, found: &[Found]) -> Result<Vec<DeviceInfo>> {
         let roots = cfg.and_then(|c| serde_json::from_str::<Profile>(&c).ok()).map(|p| p.roots).unwrap_or_default();
         let since = cfg_since.and_then(|c| serde_json::from_str::<Profile>(&c).ok()).and_then(|p| p.since);
         let suggested_since: Option<i64> = conn.query_row("SELECT max(source_mtime) FROM occurrences WHERE wa = 1", [], |r| r.get(0)).ok().flatten();
-        out.push(DeviceInfo { transport, since, suggested_since, source_id: Some(id), serial, model, name, owner, state, registered: true, last_sync_at: last, items, roots });
+        let last_transport = crate::db::get_setting(conn, &format!("transport.{id}")).ok().flatten();
+        out.push(DeviceInfo { last_transport, transport, since, suggested_since, source_id: Some(id), serial, model, name, owner, state, registered: true, last_sync_at: last, items, roots });
     }
     for f in found {
         if out.iter().any(|d| d.serial == f.serial) {
             continue;
         }
         let state = if f.state == "device" { "ready".to_string() } else { f.state.clone() };
-        out.push(DeviceInfo { transport: Some(f.transport.clone()), since: None, suggested_since: None, source_id: None, serial: f.serial.clone(), model: f.model.clone(), name: f.model.clone().unwrap_or_else(|| f.serial.clone()), owner: None, state, registered: false, last_sync_at: None, items: 0, roots: vec![] });
+        out.push(DeviceInfo { last_transport: None, transport: Some(f.transport.clone()), since: None, suggested_since: None, source_id: None, serial: f.serial.clone(), model: f.model.clone(), name: f.model.clone().unwrap_or_else(|| f.serial.clone()), owner: None, state, registered: false, last_sync_at: None, items: 0, roots: vec![] });
     }
     Ok(out)
 }

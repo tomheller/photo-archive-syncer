@@ -60,6 +60,7 @@ export type DeviceRoot = { id: string; label: string; path: string; enabled: boo
 export type DeviceInfo = {
   /** How it is connected now: USB debugging (adb) or plain file transfer (mtp). */
   transport?: 'adb' | 'mtp' | null;
+  lastTransport?: 'adb' | 'mtp' | null;
   since: number | null; suggestedSince: number | null;
   sourceId: number | null; serial: string; model: string | null; name: string; owner: string | null;
   state: 'ready' | 'unauthorized' | 'offline' | 'disconnected' | string;
