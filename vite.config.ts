@@ -11,6 +11,8 @@ export default defineConfig({
     })
   ],
   clearScreen: false,
+  // preTransformRequests off: vite-plugin-svelte's component CSS can be requested by the server's own look-ahead before the
+  // component has been compiled ("failed to load virtual css module"), which leaves that component unstyled.
   // no-store: a restarted dev server must not be asked for a component's CSS before the component itself (the webview's cache does that and causes "failed to load virtual css module")
-  server: { port: 1420, strictPort: true, headers: { 'Cache-Control': 'no-store' } }
+  server: { port: 1420, strictPort: true, headers: { 'Cache-Control': 'no-store' }, preTransformRequests: false }
 });
