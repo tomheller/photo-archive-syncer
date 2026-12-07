@@ -60,6 +60,7 @@ pub fn run() {
             commands::person_get,
             commands::person_rename,
             commands::person_set_hidden,
+            commands::person_set_cover,
             commands::people_merge,
             commands::faces_split_off,
             commands::people_regroup,

@@ -18,11 +18,12 @@ export function mockPeople(includeSingles: boolean): PeopleOverview {
   const singles = live.filter((p) => p.name === null && p.faces.length < 2).length;
   return { people: live.filter((p) => includeSingles || p.name !== null || p.faces.length >= 2).map(card), pending, scanned, singles };
 }
-export function mockPerson(id: number): PersonDetail {
+export function mockPerson(id: number, limit: number): PersonDetail {
   const p = people.find((x) => x.id === id);
   if (!p) throw new Error('No such person');
-  return { ...card(p), shown: p.faces };
+  return { ...card(p), shown: p.faces.slice(0, limit) };
 }
+export const mockCover = (id: number, faceId: number) => { const p = people.find((x) => x.id === id); const f = p?.faces.find((x) => x.id === faceId); if (p && f) { p.faces = [f, ...p.faces.filter((x) => x !== f)]; } };
 export const mockRename = (id: number, name: string) => { const p = people.find((x) => x.id === id); if (p) p.name = name.trim() || null; };
 export const mockHide = (id: number, hidden: boolean) => { const p = people.find((x) => x.id === id); if (p) p.hidden = hidden; };
 export function mockMerge(ids: number[], into: number) {

@@ -445,8 +445,11 @@ fn face_from_row(r: &rusqlite::Row, o: usize) -> rusqlite::Result<FaceRef> {
 const FACE_COLS: &str = "f.id, f.asset_id, f.x, f.y, f.w, f.h, f.img_w, f.img_h";
 
 fn cover_of(conn: &Connection, person: i64) -> Result<Option<FaceRef>> {
+    // the face the user picked, if it is still theirs and its photo is not in the Trash; otherwise the clearest one
     let sql = format!(
-        "SELECT {FACE_COLS} FROM faces f JOIN assets a ON a.id = f.asset_id WHERE f.person_id = ?1 AND a.trashed_at IS NULL ORDER BY f.score * f.w * f.h DESC LIMIT 1"
+        "SELECT {FACE_COLS} FROM faces f JOIN assets a ON a.id = f.asset_id JOIN people p ON p.id = f.person_id
+         WHERE f.person_id = ?1 AND a.trashed_at IS NULL
+         ORDER BY (f.id = p.cover_face_id) DESC, f.score * f.w * f.h DESC LIMIT 1"
     );
     Ok(conn.query_row(&sql, [person], |r| face_from_row(r, 0)).ok())
 }
@@ -479,17 +482,25 @@ pub fn list_people(conn: &Connection, include_singles: bool) -> Result<PeopleOve
     Ok(PeopleOverview { people, pending, scanned, singles })
 }
 
-pub fn get_person(conn: &Connection, id: i64) -> Result<PersonDetail> {
-    let (name, hidden): (Option<String>, i64) = conn.query_row("SELECT name, hidden FROM people WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    let _ = hidden;
-    let sql = format!(
-        "SELECT {FACE_COLS} FROM faces f JOIN assets a ON a.id = f.asset_id AND a.trashed_at IS NULL WHERE f.person_id = ?1 ORDER BY f.score * f.w * f.h DESC"
-    );
-    let mut s = conn.prepare(&sql)?;
-    let all: Vec<FaceRef> = s.query_map([id], |r| face_from_row(r, 0))?.collect::<rusqlite::Result<_>>()?;
-    let photos = all.iter().map(|f| f.asset_id).collect::<std::collections::HashSet<_>>().len() as i64;
-    let card = PersonCard { id, name, faces: all.len() as i64, photos, cover: all.first().cloned() };
-    Ok(PersonDetail { card, shown: all.into_iter().take(600).collect() })
+/// One person with their `limit` clearest faces (0: just the card, for pages that only need the name and counts).
+pub fn get_person(conn: &Connection, id: i64, limit: usize) -> Result<PersonDetail> {
+    let name: Option<String> = conn.query_row("SELECT name FROM people WHERE id = ?1", [id], |r| r.get(0))?;
+    let (faces, photos): (i64, i64) = conn.query_row(
+        "SELECT count(*), count(DISTINCT f.asset_id) FROM faces f JOIN assets a ON a.id = f.asset_id AND a.trashed_at IS NULL WHERE f.person_id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let shown: Vec<FaceRef> = if limit == 0 {
+        vec![]
+    } else {
+        let sql = format!(
+            "SELECT {FACE_COLS} FROM faces f JOIN assets a ON a.id = f.asset_id AND a.trashed_at IS NULL WHERE f.person_id = ?1 ORDER BY f.score * f.w * f.h DESC LIMIT ?2"
+        );
+        let mut s = conn.prepare(&sql)?;
+        let rows = s.query_map(params![id, limit as i64], |r| face_from_row(r, 0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    Ok(PersonDetail { card: PersonCard { id, name, faces, photos, cover: cover_of(conn, id)? }, shown })
 }
 
 /// The people recognised in one item, one entry per face, named people and bigger faces first.
@@ -511,6 +522,15 @@ pub fn rename(conn: &Connection, id: i64, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Use this face as the person's cover.
+pub fn set_cover(conn: &Connection, person: i64, face: i64) -> Result<()> {
+    let n = conn.execute("UPDATE people SET cover_face_id = ?2 WHERE id = ?1 AND EXISTS (SELECT 1 FROM faces WHERE id = ?2 AND person_id = ?1)", params![person, face])?;
+    if n == 0 {
+        bail!("That face is not this person's.");
+    }
+    Ok(())
+}
+
 pub fn set_hidden(conn: &Connection, id: i64, hidden: bool) -> Result<()> {
     conn.execute("UPDATE people SET hidden = ?2 WHERE id = ?1", params![id, hidden])?;
     Ok(())
@@ -522,7 +542,10 @@ pub fn merge(conn: &mut Connection, ids: &[i64], into: i64) -> Result<()> {
     for &from in ids.iter().filter(|&&i| i != into) {
         let name: Option<String> = tx.query_row("SELECT name FROM people WHERE id = ?1", [from], |r| r.get(0))?;
         tx.execute("UPDATE faces SET person_id = ?1, locked = 1 WHERE person_id = ?2", params![into, from])?;
-        tx.execute("UPDATE people SET name = coalesce(name, ?2) WHERE id = ?1", params![into, name])?;
+        tx.execute(
+            "UPDATE people SET name = coalesce(name, ?2), cover_face_id = coalesce(cover_face_id, (SELECT cover_face_id FROM people WHERE id = ?3)) WHERE id = ?1",
+            params![into, name, from],
+        )?;
         tx.execute("DELETE FROM people WHERE id = ?1", [from])?;
     }
     tx.commit()?;
@@ -626,7 +649,7 @@ mod tests {
         assert_eq!(p, moved);
         // merge back keeps the name and removes the empty person
         merge(&mut c, &[moved], pid).unwrap();
-        assert_eq!(get_person(&c, pid).unwrap().card.faces, 2);
+        assert_eq!(get_person(&c, pid, 50).unwrap().card.faces, 2);
         assert_eq!(list_people(&c, true).unwrap().people.len(), 2);
     }
 
@@ -650,6 +673,29 @@ mod tests {
         assert_eq!(who.len(), 2);
         assert_eq!(who[0].name.as_deref(), Some("Ana")); // named first
         assert_eq!(crate::query::get_detail(&c, 1).unwrap().people.len(), 2);
+    }
+
+    #[test]
+    fn chosen_cover_wins_and_survives_a_merge() {
+        let mut c = db();
+        let a = unit(9);
+        let f1 = add_face(&c, 1, &a);
+        let f2 = add_face(&c, 2, &near(&a, 1, 0.2));
+        group(&mut c).unwrap();
+        let pid: i64 = c.query_row("SELECT person_id FROM faces WHERE id = ?1", [f1], |r| r.get(0)).unwrap();
+        c.execute("UPDATE faces SET w = .3, h = .3 WHERE id = ?1", [f1]).unwrap(); // f1 is the clearest by default
+        assert_eq!(get_person(&c, pid, 50).unwrap().card.cover.unwrap().id, f1);
+        set_cover(&c, pid, f2).unwrap();
+        assert_eq!(get_person(&c, pid, 50).unwrap().card.cover.unwrap().id, f2);
+        assert_eq!(list_people(&c, true).unwrap().people[0].cover.as_ref().unwrap().id, f2);
+        // a face of someone else cannot be the cover
+        let other = add_face(&c, 3, &unit(10));
+        group(&mut c).unwrap();
+        assert!(set_cover(&c, pid, other).is_err());
+        // merging a person with a chosen cover into one without keeps the choice
+        let p2: i64 = c.query_row("SELECT person_id FROM faces WHERE id = ?1", [other], |r| r.get(0)).unwrap();
+        merge(&mut c, &[pid], p2).unwrap();
+        assert_eq!(get_person(&c, p2, 50).unwrap().card.cover.unwrap().id, f2);
     }
 
     #[test]

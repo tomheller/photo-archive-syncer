@@ -115,7 +115,9 @@ export type PeopleOverview = { people: PersonCard[]; pending: number; scanned: n
 export type PersonDetail = PersonCard & { shown: FaceRef[] };
 export const facesScan = () => invoke<number>('faces_scan');
 export const peopleList = (includeSingles = false) => invoke<PeopleOverview>('people_list', { includeSingles });
-export const personGet = (id: number) => invoke<PersonDetail>('person_get', { id });
+/** `limit` faces come back in `shown` (0: just the card). */
+export const personGet = (id: number, limit = 0) => invoke<PersonDetail>('person_get', { id, limit });
+export const personSetCover = (id: number, faceId: number) => invoke<void>('person_set_cover', { id, faceId });
 export const personRename = (id: number, name: string) => invoke<void>('person_rename', { id, name });
 export const personSetHidden = (id: number, hidden: boolean) => invoke<void>('person_set_hidden', { id, hidden });
 export const peopleMerge = (ids: number[], into: number) => invoke<void>('people_merge', { ids, into });

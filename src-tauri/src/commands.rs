@@ -213,13 +213,18 @@ pub fn people_list(include_singles: Option<bool>, state: State<AppState>) -> Cmd
 }
 
 #[tauri::command]
-pub fn person_get(id: i64, state: State<AppState>) -> CmdResult<crate::faces::PersonDetail> {
-    crate::faces::get_person(&state.reader.lock().unwrap(), id).map_err(err)
+pub fn person_get(id: i64, limit: Option<usize>, state: State<AppState>) -> CmdResult<crate::faces::PersonDetail> {
+    crate::faces::get_person(&state.reader.lock().unwrap(), id, limit.unwrap_or(0)).map_err(err)
 }
 
 #[tauri::command]
 pub fn person_rename(id: i64, name: String, state: State<AppState>) -> CmdResult<()> {
     crate::faces::rename(&state.reader.lock().unwrap(), id, &name).map_err(err)
+}
+
+#[tauri::command]
+pub fn person_set_cover(id: i64, face_id: i64, state: State<AppState>) -> CmdResult<()> {
+    crate::faces::set_cover(&state.reader.lock().unwrap(), id, face_id).map_err(err)
 }
 
 #[tauri::command]

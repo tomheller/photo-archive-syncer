@@ -1,5 +1,5 @@
 // People found by the face scan, for the People pages.
-import { inTauri, facesScan, peopleList, personGet, personRename, personSetHidden, peopleMerge, facesSplitOff, peopleRegroup, type PeopleOverview, type PersonDetail } from '#lib/api';
+import { inTauri, facesScan, peopleList, personGet, personSetCover, personRename, personSetHidden, peopleMerge, facesSplitOff, peopleRegroup, type PeopleOverview, type PersonDetail } from '#lib/api';
 import * as mock from '#lib/mock/people';
 
 class People {
@@ -9,7 +9,9 @@ class People {
   async load() {
     this.overview = inTauri ? await peopleList(this.showSingles) : mock.mockPeople(this.showSingles);
   }
-  get = (id: number): Promise<PersonDetail> => (inTauri ? personGet(id) : Promise.resolve(mock.mockPerson(id)));
+  /** The person with their `limit` clearest faces (default none: the name and counts only). */
+  get = (id: number, limit = 0): Promise<PersonDetail> => (inTauri ? personGet(id, limit) : Promise.resolve(mock.mockPerson(id, limit)));
+  async setCover(id: number, faceId: number) { if (inTauri) await personSetCover(id, faceId); else mock.mockCover(id, faceId); }
   async scan() {
     if (inTauri) await facesScan();
     else { mock.mockScan(); await this.load(); }

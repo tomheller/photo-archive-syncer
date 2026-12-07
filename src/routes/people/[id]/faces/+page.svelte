@@ -9,6 +9,8 @@
   import type { PersonDetail, PersonCard } from '#lib/api';
 
   const id = $derived(Number(page.params.id));
+  const PAGE = 240;
+  let limit = $state(PAGE);
   let d = $state<PersonDetail | null>(null);
   let name = $state('');
   let picked = $state(new Set<number>());
@@ -19,7 +21,7 @@
 
   async function load() {
     try {
-      d = await people.get(id);
+      d = await people.get(id, limit);
       name = d.name ?? '';
     } catch {
       void goto('/people');
@@ -36,6 +38,19 @@
     const s = new Set(picked);
     s.has(fid) ? s.delete(fid) : s.add(fid);
     picked = s;
+  }
+  async function setCover() {
+    if (!d || picked.size !== 1) return;
+    try {
+      await people.setCover(d.id, [...picked][0]);
+      picked = new Set();
+      toasts.show('Cover changed');
+      await load();
+    } catch (e) { toasts.show(String(e)); }
+  }
+  async function more() {
+    limit += PAGE;
+    await load();
   }
   async function notThem() {
     if (!d || !picked.size) return;
@@ -83,6 +98,7 @@
   <div class="grow"></div>
   {#if picked.size}
     <span class="t12 dim">{n(picked.size)} selected</span>
+    {#if picked.size === 1}<button class="btn" onclick={setCover}>Use as cover</button>{/if}
     <button class="btn pri" onclick={notThem}>Not {name.trim() || 'this person'}</button>
     <button class="btn ghost" onclick={() => (picked = new Set())}>Clear</button>
   {:else}
@@ -99,11 +115,12 @@
       <div class="fgrid">
         {#each d.shown as f (f.id)}
           <button class="fb" class:on={picked.has(f.id)} aria-pressed={picked.has(f.id)} aria-label="Face {f.id}" onclick={() => toggle(f.id)}>
-            <FaceCrop face={f} />
+            <FaceCrop face={f} size={256} />
             {#if picked.has(f.id)}<span class="chk"><Icon name="check" /></span>{/if}
           </button>
         {/each}
       </div>
+      {#if d.shown.length < d.faces}<div style="text-align:center;margin-top:20px"><button class="btn" onclick={more}>Show more faces</button></div>{/if}
     {/if}
   </div>
 </div>
