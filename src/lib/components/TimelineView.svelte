@@ -9,6 +9,8 @@
   import TripCover from './TripCover.svelte';
   import TripPicker from './TripPicker.svelte';
   import ChatPicker from './ChatPicker.svelte';
+  import FaceCrop from './FaceCrop.svelte';
+  import MergeDialog from './MergeDialog.svelte';
   import { goto } from '$app/navigation';
   import { ui, type Zoom } from '#lib/ui.svelte';
   import { jobs } from '#lib/jobs.svelte';
@@ -55,13 +57,20 @@
     untrack(() => void people.get(id).then((p) => (person = p), () => void goto('/people')));
   });
 
+  let personMerge = $state(false);
+  async function hidePerson() {
+    if (!person) return;
+    await people.hide(person.id, true);
+    toasts.show('Hidden. They no longer appear in People.');
+    void goto('/people');
+  }
   let personRenaming = $state(false);
   let personDraft = $state('');
   async function savePersonName() {
     if (!personRenaming) return;
     personRenaming = false;
     if (!person || personDraft.trim() === (person.name ?? '')) return;
-    try { await people.rename(person.id, personDraft); person = await people.get(person.id); } catch (e) { toasts.show(String(e)); }
+    try { await people.rename(person.id, personDraft); person = await people.get(person.id); await people.load(); } catch (e) { toasts.show(String(e)); }
   }
 
   // ---- chat state ----
@@ -389,9 +398,6 @@
         <button class="btn out-d" onclick={() => (confirmChat = true)}>Delete chat…</button>
       {/if}
       <button class="btn icon" class:on={filterOpen || !!ui.filter.direction || ui.filter.phoneId !== undefined || !!ui.filter.kind} data-filter-btn aria-label="Filter" aria-expanded={filterOpen} title="Filter" onclick={() => (filterOpen = !filterOpen)}><Icon name="filter" /></button>
-    {:else if personView}
-      {#if person}<button class="btn" onclick={() => { personDraft = person!.name ?? ''; personRenaming = true; }}>{person.name ? 'Rename' : 'Name…'}</button>{/if}
-      <a class="btn" href="/people/{personId}/faces"><Icon name="person" />Review faces</a>
     {:else if tripView}
       {#if trip && trip.inferred > 0}
         <button class="btn" class:on={hideInferred} aria-pressed={hideInferred} title="Items placed in this trip by their date, without a location of their own" onclick={() => (hideInferred = !hideInferred)}>
@@ -415,6 +421,44 @@
 
 <div class="content">
  <div class="col">
+  {#if personView && person}
+    <div class="phero">
+      <FaceCrop face={person.cover} size={256} px={112} ring />
+      <div class="pi">
+        {#if personRenaming || !person.name}
+          <div class="fx ai g8">
+            <!-- svelte-ignore a11y_autofocus -->
+            <input class="rn h32 nm-in" bind:value={personDraft} placeholder={person.name ? 'Name' : 'Who is this?'} aria-label="Name" autofocus={personRenaming}
+              onkeydown={(e) => { if (e.key === 'Enter') { personRenaming = true; void savePersonName(); } else if (e.key === 'Escape') { personRenaming = false; } }} />
+            <button class="btn pri" disabled={!personDraft.trim()} onclick={() => { personRenaming = true; void savePersonName(); }}>Save name</button>
+          </div>
+        {:else}
+          <div class="fx ai g8"><h2 class="h32 serif">{person.name}</h2>
+            <button class="btn icon ghost" aria-label="Rename" title="Rename" onclick={() => { personDraft = person!.name ?? ''; personRenaming = true; }}><Icon name="pencil" /></button></div>
+        {/if}
+        <div class="dim t13">{n(person.photos)} {person.photos === 1 ? 'photo' : 'photos'}{#if person.firstUtc}{@const a = new Date(person.firstUtc * 1000).getUTCFullYear()}{@const b = new Date((person.lastUtc ?? person.firstUtc) * 1000).getUTCFullYear()} · {a === b ? a : `${a}–${b}`}{/if}</div>
+        <div class="fx ai g8 wrap" style="margin-top:6px">
+          <a class="btn" href="/people/{personId}/faces"><Icon name="person" />Review faces{#if person.toCheck > 0}<span class="chip warn" style="height:18px;padding:0 6px;font-size:11px">{n(person.toCheck)} to check</span>{/if}</a>
+          <button class="btn" onclick={() => (personMerge = true)}><Icon name="merge" />Same person as…</button>
+          <button class="btn" onclick={hidePerson}><Icon name="eyeoff" />Hide</button>
+        </div>
+      </div>
+      {#if person.years.length > 1}
+        {@const peak = Math.max(...person.years.map((y) => y.photos))}
+        <div class="spark" aria-label="Photos per year">
+          {#each person.years as y (y.year)}
+            <div class="yc" title="{y.year}: {n(y.photos)}"><i class="yb" class:pk={y.photos === peak} style="height:{Math.max(4, (y.photos / peak) * 48)}px"></i><span class="t11 faint">{String(y.year).slice(2)}</span></div>
+          {/each}
+        </div>
+      {/if}
+    </div>
+  {/if}
+  {#if ui.filter.personId !== undefined && !personView}
+    {@const fp = people.overview?.people.find((p) => p.id === ui.filter.personId)}
+    <div class="fbar"><span class="pchip on">{#if fp}<FaceCrop face={fp.cover} size={256} px={24} />{/if}<span class="t12">{fp?.name ?? 'Person'}</span>
+      <button class="btn icon ghost sm" aria-label="Clear person filter" onclick={() => (ui.filter.personId = undefined)}><Icon name="x" /></button></span>
+      <span class="dim t12">{n(library.total)} {library.total === 1 ? 'photo' : 'photos'}</span></div>
+  {/if}
   {#if tripView && trip && heroOpen}
     <div class="thero">
       <div class="hero">
@@ -549,6 +593,10 @@
   <ConfirmDialog title="Delete this trip?" body="Its photos and videos stay in your library. They will not be grouped into a trip again automatically." confirmLabel="Delete trip" danger onconfirm={deleteTrip} oncancel={() => (confirmTrip = false)} />
 {/if}
 
+{#if personMerge && person}
+  <MergeDialog {person} onclose={() => (personMerge = false)} onmerged={() => { personMerge = false; void people.get(person!.id).then((p) => (person = p)); void library.reload(); }} />
+{/if}
+
 <style>
   .start { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 8px; text-align: left; }
   .startcard { display: flex; flex-direction: column; gap: 6px; padding: 16px; border-radius: var(--r-card); background: var(--surface-1); border: 1px solid var(--border); color: inherit; text-decoration: none; cursor: pointer; font: inherit; }
@@ -575,4 +623,12 @@
   .stop i { position: absolute; left: 0; top: 0; width: 12px; height: 12px; border-radius: 50%; background: var(--bg); border: 2px solid var(--accent); }
   .stop.cur i { background: var(--accent); }
   .sel { height: 32px; padding: 0 8px; border-radius: var(--r-ctl); background: var(--surface-2); border: 1px solid var(--border); color: var(--text); font: inherit; }
+.phero { display: flex; align-items: center; gap: 24px; padding: 20px 28px 8px; }
+  .pi { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .nm-in { min-width: 280px; }
+  .spark { margin-left: auto; display: flex; align-items: flex-end; gap: 4px; height: 72px; }
+  .yc { display: flex; flex-direction: column; align-items: center; gap: 3px; justify-content: flex-end; }
+  .yb { display: block; width: 14px; border-radius: 3px 3px 0 0; background: var(--surface-3); }
+  .yb.pk { background: var(--accent); }
+  .fbar { display: flex; align-items: center; gap: 12px; padding: 8px 28px 0; }
 </style>

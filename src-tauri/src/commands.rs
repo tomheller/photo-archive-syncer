@@ -194,16 +194,14 @@ pub fn dates_set(ids: Vec<i64>, local: Option<String>, state: State<AppState>) -
 
 #[tauri::command]
 pub fn faces_scan(app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
+    let _ = db::set_setting(&state.reader.lock().unwrap(), "faces_consent", "1");
     start_job(
         app,
         &state,
         "face_scan",
         serde_json::json!({}),
         false,
-        Box::new(|conn, library, cancel, progress| {
-            let s = crate::faces::scan(conn, library, cancel, progress)?;
-            Ok((serde_json::to_value(&s)?, s.cancelled))
-        }),
+        face_scan_work(),
     )
 }
 
@@ -213,8 +211,13 @@ pub fn people_list(include_singles: Option<bool>, state: State<AppState>) -> Cmd
 }
 
 #[tauri::command]
-pub fn person_get(id: i64, limit: Option<usize>, state: State<AppState>) -> CmdResult<crate::faces::PersonDetail> {
-    crate::faces::get_person(&state.reader.lock().unwrap(), id, limit.unwrap_or(0)).map_err(err)
+pub fn person_get(id: i64, offset: Option<usize>, limit: Option<usize>, state: State<AppState>) -> CmdResult<crate::faces::PersonDetail> {
+    crate::faces::get_person(&state.reader.lock().unwrap(), id, offset.unwrap_or(0), limit.unwrap_or(0)).map_err(err)
+}
+
+#[tauri::command]
+pub fn people_similar(id: i64, limit: Option<usize>, state: State<AppState>) -> CmdResult<Vec<crate::faces::SimilarPerson>> {
+    crate::faces::similar_people(&state.reader.lock().unwrap(), id, limit.unwrap_or(3)).map_err(err)
 }
 
 #[tauri::command]
@@ -233,8 +236,41 @@ pub fn person_set_hidden(id: i64, hidden: bool, state: State<AppState>) -> CmdRe
 }
 
 #[tauri::command]
-pub fn people_merge(ids: Vec<i64>, into: i64, state: State<AppState>) -> CmdResult<()> {
+pub fn people_merge(ids: Vec<i64>, into: i64, state: State<AppState>) -> CmdResult<Vec<crate::faces::MergeUndo>> {
     crate::faces::merge(&mut state.reader.lock().unwrap(), &ids, into).map_err(err)
+}
+
+#[tauri::command]
+pub fn people_unmerge(undo: Vec<crate::faces::MergeUndo>, state: State<AppState>) -> CmdResult<()> {
+    let mut conn = state.reader.lock().unwrap();
+    for u in &undo {
+        crate::faces::unmerge(&mut conn, u).map_err(err)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn faces_move(face_ids: Vec<i64>, person_id: i64, state: State<AppState>) -> CmdResult<()> {
+    crate::faces::move_faces(&mut state.reader.lock().unwrap(), &face_ids, person_id).map_err(err)
+}
+
+#[tauri::command]
+pub fn faces_stats(state: State<AppState>) -> CmdResult<crate::faces::FaceStats> {
+    crate::faces::stats(&state.reader.lock().unwrap()).map_err(err)
+}
+
+#[tauri::command]
+pub fn faces_set_option(key: String, value: bool, state: State<AppState>) -> CmdResult<()> {
+    let k = match key.as_str() { "auto" => "faces_auto", "paused" => "faces_paused", _ => return Err("Unknown option.".into()) };
+    db::set_setting(&state.reader.lock().unwrap(), k, if value { "1" } else { "0" }).map_err(err)
+}
+
+#[tauri::command]
+pub fn faces_delete_all(state: State<AppState>) -> CmdResult<()> {
+    if state.running.lock().unwrap().is_some() {
+        return Err("Wait for the running job to finish first.".into());
+    }
+    crate::faces::delete_all(&mut state.reader.lock().unwrap()).map_err(err)
 }
 
 #[tauri::command]
@@ -322,6 +358,13 @@ fn run_job(app: &AppHandle, conn: &mut Connection, progress_conn: &Connection, l
     ok
 }
 
+fn face_scan_work() -> Work {
+    Box::new(|conn, library, cancel, progress| {
+        let s = crate::faces::scan(conn, library, cancel, progress)?;
+        Ok((serde_json::to_value(&s)?, s.cancelled))
+    })
+}
+
 fn dup_scan_work(level: String) -> Work {
     Box::new(move |conn, library, cancel, progress| {
         let s = dedupe::scan(conn, library, &level, cancel, progress)?;
@@ -351,6 +394,14 @@ fn start_job(app: AppHandle, state: &AppState, kind: &'static str, payload: serd
             if let Ok(id2) = new_job(&conn, "dup_scan", serde_json::json!({ "after": kind })) {
                 *app.state::<AppState>().running.lock().unwrap() = Some((id2, cancel.clone())); // cancel now targets the scan
                 run_job(&app, &mut conn, &progress_conn, &library, id2, "dup_scan", &cancel, dup_scan_work(level));
+            }
+            // new photos are checked for faces too, if the user has agreed to face scanning and has not switched it off
+            let on = |k: &str, default: bool| db::get_setting(&conn, k).ok().flatten().map(|v| v == "1").unwrap_or(default);
+            if on("faces_consent", false) && on("faces_auto", true) && !on("faces_paused", false) && !cancel.load(Ordering::Relaxed) {
+                if let Ok(id3) = new_job(&conn, "face_scan", serde_json::json!({ "after": kind })) {
+                    *app.state::<AppState>().running.lock().unwrap() = Some((id3, cancel.clone()));
+                    run_job(&app, &mut conn, &progress_conn, &library, id3, "face_scan", &cancel, face_scan_work());
+                }
             }
         }
         *app.state::<AppState>().running.lock().unwrap() = None;

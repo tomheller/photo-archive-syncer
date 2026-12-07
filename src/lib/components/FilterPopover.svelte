@@ -10,6 +10,7 @@
   let { onclose, showFavoritesToggle = true, chatView = false }: Props = $props();
   let sources = $state<SourceInfo[]>([]);
   let root: HTMLDivElement;
+  let pq = $state('');
 
   onMount(() => {
     if (inTauri) listSources().then((s) => (sources = s), () => {});
@@ -30,6 +31,9 @@
   // Whose phone: the owner if set, with the phone's name so two people on one account stay distinguishable.
   // Only people you have named: the filter is for "photos of Nora", not for anonymous groups.
   const named = $derived((people.overview?.people ?? []).filter((p) => p.name));
+  const recentPeople = $derived(people.recent.map((id) => named.find((p) => p.id === id)).filter((p) => !!p));
+  const matches = $derived(named.filter((p) => (p.name ?? '').toLowerCase().includes(pq.trim().toLowerCase())));
+  function choose(id: number) { ui.filter.personId = id; people.remember(id); }
   const phones = $derived((devices.view?.devices ?? []).filter((d) => d.sourceId !== null).map((d) => ({ id: d.sourceId as number, label: d.owner ? `${d.owner} · ${d.model ?? d.name}` : d.name })));
 </script>
 
@@ -71,10 +75,17 @@
   {/if}
   {#if named.length && !chatView}
     <h4>Person</h4>
-    <div class="fx wrap g4" style="padding:4px 0 6px">
-      <button class="chip" class:on={ui.filter.personId === undefined} onclick={() => (ui.filter.personId = undefined)}>Anyone</button>
-      {#each named as p (p.id)}
-        <button class="chip" class:on={ui.filter.personId === p.id} aria-pressed={ui.filter.personId === p.id} onclick={() => (ui.filter.personId = p.id)}><span class="pface"><FaceCrop face={p.cover} size={256} round /></span>{p.name}</button>
+    <label class="search" style="margin:2px 0 6px"><input bind:value={pq} placeholder="Search people" aria-label="Search people" /></label>
+    <div class="plist2" role="listbox" aria-label="People">
+      {#if !pq.trim()}
+        <button class="pr" class:on={ui.filter.personId === undefined} role="option" aria-selected={ui.filter.personId === undefined} onclick={() => (ui.filter.personId = undefined)}><span class="t12">Everyone</span></button>
+        {#if recentPeople.length}<div class="t11 faint sh">Recent</div>
+          {#each recentPeople as p (p.id)}{@render prow(p)}{/each}
+          <div class="t11 faint sh">All</div>
+        {/if}
+      {/if}
+      {#each matches as p (p.id)}{@render prow(p)}{:else}
+        <div class="dim t12" style="padding:8px 4px">No one named “{pq.trim()}”. <a href="/people" onclick={onclose}>Open People</a></div>
       {/each}
     </div>
   {/if}
@@ -89,6 +100,16 @@
   {/if}
 </div>
 
+{#snippet prow(p: NonNullable<(typeof named)[number]>)}
+  <button class="pr" class:on={ui.filter.personId === p.id} role="option" aria-selected={ui.filter.personId === p.id} onclick={() => choose(p.id)}>
+    <FaceCrop face={p.cover} size={256} px={24} /><span class="t12 grow">{p.name}</span><span class="faint t11">{p.photos.toLocaleString('en')}</span>
+  </button>
+{/snippet}
+
 <style>
-  .pface { display: inline-block; width: 16px; height: 16px; margin-right: 6px; vertical-align: -3px; flex: none; }
+  .plist2 { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
+  .pr { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: var(--r-ctl); background: none; border: 1px solid transparent; color: inherit; cursor: pointer; text-align: left; }
+  .pr:hover { background: var(--surface-2); }
+  .pr.on { border-color: var(--accent); background: var(--accent-soft); }
+  .sh { padding: 6px 6px 2px; text-transform: uppercase; letter-spacing: .06em; }
 </style>

@@ -10,7 +10,7 @@
       <div class="fx jb ai"><span class="err-t">Import failed</span><button class="btn ghost sm" onclick={() => jobs.dismiss()}>Dismiss</button></div>
       <div class="dim t12">{jobs.error}</div>
     {:else if j?.state === 'running'}
-      <div class="fx jb ai"><span class="fx ai g8"><span class="spin"></span>{j.kind === 'face_scan' ? 'Looking for faces' : j.kind === 'dup_scan' ? 'Looking for duplicates' : j.kind === 'device_sync' ? 'Copying from phone' : j.kind === 'takeout_import' ? 'Importing Google Photos' : 'Importing'} {n(j.done)} of {n(j.total)}</span><button class="btn ghost sm" onclick={() => jobs.cancel()}>Cancel</button></div>
+      <div class="fx jb ai"><span class="fx ai g8"><span class="spin"></span>{j.kind === 'face_scan' ? 'Looking for faces' : j.kind === 'dup_scan' ? 'Looking for duplicates' : j.kind === 'device_sync' ? 'Copying from phone' : j.kind === 'takeout_import' ? 'Importing Google Photos' : 'Importing'} {n(j.done)} of {n(j.total)}</span><button class="btn ghost sm" onclick={() => jobs.cancel()}>{j.kind === 'face_scan' ? 'Stop' : 'Cancel'}</button></div>
       <div class="prog"><i style="width:{j.total ? (j.done / j.total) * 100 : 0}%"></i></div>
     {:else if j}
       {@const s = j.summary}

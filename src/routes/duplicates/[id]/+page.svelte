@@ -4,6 +4,8 @@
   import ComparePane, { type View } from '#lib/components/ComparePane.svelte';
   import { dups } from '#lib/dups.svelte';
   import { toasts } from '#lib/toasts.svelte';
+  import MediaThumb from '#lib/components/MediaThumb.svelte';
+  import Icon from '#lib/components/Icon.svelte';
   import { fmtBytes } from '#lib/format';
   import type { DupGroup } from '#lib/api';
 
@@ -14,6 +16,20 @@
   let busy = $state(false);
   let gone = $state(false);
 
+  // Many copies (bursts, repeated exports): a filmstrip and two large panes instead of one column per copy.
+  const MANY = 4;
+  let sort = $state<'best' | 'size' | 'added'>('best');
+  let cmpId = $state(0);
+  const many = $derived((group?.members.length ?? 0) > MANY);
+  const ordered = $derived.by(() => {
+    const m = [...(group?.members ?? [])];
+    if (sort === 'size') m.sort((a, b) => b.sizeBytes - a.sizeBytes);
+    else if (sort === 'added') m.sort((a, b) => b.takenAtUtc - a.takenAtUtc);
+    else m.sort((a, b) => +b.isPrimary - +a.isPrimary || (b.width ?? 0) * (b.height ?? 0) - (a.width ?? 0) * (a.height ?? 0) || b.sizeBytes - a.sizeBytes);
+    return m;
+  });
+  const cmp = $derived(ordered.find((m) => m.assetId === cmpId && m.assetId !== keepId) ?? ordered.find((m) => m.assetId !== keepId));
+  const keeper = $derived(group?.members.find((m) => m.assetId === keepId));
   const plural = (c: number, one: string, many = one + 's') => `${c.toLocaleString('en')} ${c === 1 ? one : many}`;
 
   $effect(() => {
@@ -79,7 +95,13 @@
     if (el?.closest('textarea, input[type=text]')) return;
     if (e.key === 'Escape') void goto('/duplicates');
     else if (e.key === 's' || e.key === 'S') void skip();
-    else if (group && /^[1-4]$/.test(e.key) && group.members[+e.key - 1]) keepId = group.members[+e.key - 1].assetId;
+    else if (group && many && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+      e.preventDefault();
+      const rest = ordered.filter((m) => m.assetId !== keepId), at = rest.findIndex((m) => m.assetId === cmp?.assetId);
+      cmpId = rest[Math.min(rest.length - 1, Math.max(0, at + (e.key === 'ArrowRight' ? 1 : -1)))]?.assetId ?? cmpId;
+    } else if (group && many && (e.key === 'k' || e.key === 'K') && cmp) { keepId = cmp.assetId; }
+    else if (group && many && (e.key === 'd' || e.key === 'D')) { const rest = ordered.filter((m) => m.assetId !== keepId); const at = rest.findIndex((m) => m.assetId === cmp?.assetId); cmpId = rest[Math.min(rest.length - 1, at + 1)]?.assetId ?? cmpId; }
+    else if (group && !many && /^[1-4]$/.test(e.key) && group.members[+e.key - 1]) keepId = group.members[+e.key - 1].assetId;
     else if (e.key === 'Enter') void merge();
   }
   const trashed = $derived(group ? group.members.filter((m) => m.assetId !== keepId) : []);
@@ -103,16 +125,42 @@
     </div>
   {:else if group}
     <div class="wrap">
+      {#if many && keeper}
+        <div class="fx ai g12">
+          <span class="t12 dim">{plural(group.members.length, 'copy', 'copies')}</span>
+          <div class="seg" role="group" aria-label="Sort copies">
+            {#each [['best', 'Best first'], ['size', 'Size'], ['added', 'Date added']] as [k, l] (k)}
+              <button class:on={sort === k} aria-pressed={sort === k} onclick={() => (sort = k as typeof sort)}>{l}</button>
+            {/each}
+          </div>
+          <div class="grow"></div>
+          <span class="t11 dim fx ai g8">Next copy <span class="kbd">→</span> Keep this one <span class="kbd">K</span> Skip <span class="kbd">S</span></span>
+        </div>
+        <div class="fm strip" role="listbox" aria-label="All copies">
+          {#each ordered as m (m.assetId)}
+            <div class="fi" class:keep={m.assetId === keepId} class:cmp={m.assetId === cmp?.assetId} class:drop={m.assetId !== keepId} role="option" tabindex="-1" aria-selected={m.assetId === cmp?.assetId}
+              onclick={() => { if (m.assetId !== keepId) cmpId = m.assetId; }} onkeydown={() => {}} title="{fmtBytes(m.sizeBytes)}">
+              <MediaThumb id={m.assetId} hasThumb={m.hasThumb} bg={m.bg} />
+              <span class="mk">{#if m.assetId === keepId}<Icon name="check" />{:else if m.assetId === cmp?.assetId}<Icon name="search" />{:else}<Icon name="x" />{/if}</span>
+            </div>
+          {/each}
+        </div>
+        <div class="panes" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+          <ComparePane member={keeper} bind:view keep={true} recommended={recommended === keeper.assetId} reason={group.reason} index={0} onkeep={() => {}} />
+          {#if cmp}<ComparePane member={cmp} bind:view keep={false} recommended={recommended === cmp.assetId} reason={group.reason} index={1} onkeep={() => (keepId = cmp.assetId)} />{/if}
+        </div>
+      {:else}
       <div class="panes" style="grid-template-columns:repeat({group.members.length},minmax(min(100%,340px),1fr))">
         {#each group.members as m, i (m.assetId)}
           <ComparePane member={m} bind:view keep={keepId === m.assetId} recommended={recommended === m.assetId} reason={group.reason} index={i} onkeep={() => (keepId = m.assetId)} />
         {/each}
       </div>
+      {/if}
       <div class="bar">
         <p class="t12 dim grow" style="margin:0">Chat tags, favorites and locations from all copies are kept. {plural(trashed.length, 'other copy', 'other copies')} ({fmtBytes(trashed.reduce((n, m) => n + m.sizeBytes, 0))}) go to Trash for 30 days.</p>
         <button class="btn ghost" onclick={skip} disabled={busy}>Skip</button>
         <button class="btn" onclick={keepAll} disabled={busy}>Keep all (not duplicates)</button>
-        <button class="btn pri" onclick={merge} disabled={busy}>Merge &amp; keep selected</button>
+        <button class="btn pri" onclick={merge} disabled={busy}>{many ? `Keep 1, move ${trashed.length.toLocaleString('en')} to Trash · ${fmtBytes(trashed.reduce((n, m) => n + m.sizeBytes, 0))}` : 'Merge & keep selected'}</button>
       </div>
     </div>
   {:else}
@@ -124,4 +172,6 @@
   .wrap { position: absolute; inset: 0; display: flex; flex-direction: column; padding: 16px 20px 0; gap: 12px; }
   .panes { flex: 1; min-height: 0; display: grid; gap: 12px; overflow-x: auto; padding-bottom: 4px; }
   .bar { display: flex; align-items: center; gap: 8px; padding: 12px 0 16px; border-top: 1px solid var(--border); }
+  .strip { padding: 6px 4px; flex: none; overflow-x: auto; }
+  .fm { gap: 6px; }
 </style>

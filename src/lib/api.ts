@@ -109,20 +109,32 @@ export const datesGuessed = () => invoke<GuessedOverview>('dates_guessed');
 /** `local` = `YYYY-MM-DDTHH:MM` in this computer's zone; none = the date as it is is right. */
 export const datesSet = (ids: number[], local?: string) => invoke<number>('dates_set', { ids, local: local ?? null });
 
-export type FaceRef = { id: number; assetId: number; x: number; y: number; w: number; h: number; imgW: number; imgH: number };
+export type FaceRef = { id: number; assetId: number; x: number; y: number; w: number; h: number; imgW: number; imgH: number; takenAtUtc: number; utcOffsetMin: number };
 export type PersonCard = { id: number; name: string | null; faces: number; photos: number; cover: FaceRef | null };
-export type PeopleOverview = { people: PersonCard[]; pending: number; scanned: number; singles: number };
-export type PersonDetail = PersonCard & { shown: FaceRef[] };
+export type PeopleOverview = { people: PersonCard[]; pending: number; scanned: number; singles: number; faces: number; consent: boolean };
+export type PersonDetail = PersonCard & {
+  shown: FaceRef[]; offset: number; firstUtc: number | null; lastUtc: number | null; years: { year: number; photos: number }[]; toCheck: number; sure: number;
+};
+export type SimilarPerson = PersonCard & { sim: number };
+/** Opaque record returned by a merge; hand it back to undo it. */
+export type MergeUndo = unknown;
+export type FaceStats = { faces: number; people: number; bytes: number; auto: boolean; paused: boolean };
 export const facesScan = () => invoke<number>('faces_scan');
 export const peopleList = (includeSingles = false) => invoke<PeopleOverview>('people_list', { includeSingles });
-/** `limit` faces come back in `shown` (0: just the card). */
-export const personGet = (id: number, limit = 0) => invoke<PersonDetail>('person_get', { id, limit });
-export const personSetCover = (id: number, faceId: number) => invoke<void>('person_set_cover', { id, faceId });
+/** `limit` faces from `offset` on, most typical first (limit 0: just the card and statistics). */
+export const personGet = (id: number, offset = 0, limit = 0) => invoke<PersonDetail>('person_get', { id, offset, limit });
+export const peopleSimilar = (id: number, limit = 3) => invoke<SimilarPerson[]>('people_similar', { id, limit });
 export const personRename = (id: number, name: string) => invoke<void>('person_rename', { id, name });
+export const personSetCover = (id: number, faceId: number) => invoke<void>('person_set_cover', { id, faceId });
 export const personSetHidden = (id: number, hidden: boolean) => invoke<void>('person_set_hidden', { id, hidden });
-export const peopleMerge = (ids: number[], into: number) => invoke<void>('people_merge', { ids, into });
+export const peopleMerge = (ids: number[], into: number) => invoke<MergeUndo[]>('people_merge', { ids, into });
+export const peopleUnmerge = (undo: MergeUndo[]) => invoke<void>('people_unmerge', { undo });
 export const facesSplitOff = (faceIds: number[]) => invoke<number>('faces_split_off', { faceIds });
+export const facesMove = (faceIds: number[], personId: number) => invoke<void>('faces_move', { faceIds, personId });
 export const peopleRegroup = () => invoke<void>('people_regroup');
+export const facesStats = () => invoke<FaceStats>('faces_stats');
+export const facesSetOption = (key: 'auto' | 'paused', value: boolean) => invoke<void>('faces_set_option', { key, value });
+export const facesDeleteAll = () => invoke<void>('faces_delete_all');
 export const setTrashed = (ids: number[], trashed: boolean) => invoke<number>('set_trashed', { ids, trashed });
 export const trashStats = (ids?: number[]) => invoke<TrashStats>('trash_stats', { ids: ids ?? null });
 export const deletePermanently = (ids: number[]) => invoke<TrashStats>('delete_permanently', { ids });

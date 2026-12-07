@@ -1,0 +1,72 @@
+/* Photo Archive Syncer — addendum components. Load after pas.css. */
+/* face crop / avatar. Set --bgc (backdrop), --sk (skin), --hr (hair), --bd (shoulders), size via --fs */
+.face{position:relative;border-radius:50%;overflow:hidden;flex:none;width:var(--fs,48px);height:var(--fs,48px);background:var(--bgc,#5a6b78)}
+.face.sq{border-radius:10px}
+.face.r6{border-radius:6px}
+.face::before{content:"";position:absolute;left:50%;top:22%;width:42%;height:48%;transform:translateX(-50%);border-radius:50% 50% 46% 46%;background:var(--sk,#d3a98a);box-shadow:0 calc(var(--fs,48px) * -.05) 0 calc(var(--fs,48px) * -.01) var(--hr,#3b2a22)}
+.face::after{content:"";position:absolute;left:50%;bottom:-26%;width:86%;height:58%;transform:translateX(-50%);border-radius:50%;background:var(--bd,#4a5568)}
+.face.none{background:var(--surface-3)}
+.face.none::before,.face.none::after{background:var(--text-faint);box-shadow:none;opacity:.6}
+.face.ring{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--accent)}
+/* person card */
+.pcard{position:relative;display:flex;flex-direction:column;align-items:center;gap:8px;padding:16px 8px 12px;border-radius:var(--r-card);background:var(--surface-1);border:1px solid var(--border);cursor:pointer;text-align:center;transition:background var(--ease-hover)}
+.pcard:hover,.pcard.hv{background:var(--surface-2)}
+.pcard .nm{font:400 17px/1.2 var(--serif)}
+.pcard .nm.unn{font:400 13px/1.2 var(--ui);color:var(--text-dim)}
+.pcard .ct{font-size:11px;color:var(--text-dim)}
+.pcard .nbtn{position:absolute;right:6px;top:6px;opacity:0;transition:opacity var(--ease-hover)}
+.pcard:hover .nbtn,.pcard.hv .nbtn{opacity:1}
+.pcard .qn{width:100%;height:28px;padding:0 8px;border-radius:6px;background:var(--surface-2);border:1px solid var(--accent);color:var(--text);font:inherit;text-align:center}
+.pcard.sm{padding:10px 6px 8px;gap:6px}
+.pcard.sm .nm{font-size:15px}
+/* person chip */
+.pchip{display:inline-flex;align-items:center;gap:8px;height:28px;padding:0 10px 0 2px;border-radius:999px;background:var(--surface-2);border:1px solid var(--border);font-size:12px;white-space:nowrap}
+.pchip.on{border-color:var(--accent);background:var(--accent-soft)}
+.pchip.unn{color:var(--text-dim);border-style:dashed}
+/* selection bar (floating) */
+.selbar{position:absolute;left:50%;bottom:24px;transform:translateX(-50%);display:flex;align-items:center;gap:8px;padding:8px 8px 8px 16px;border-radius:var(--r-card);background:var(--surface-3);border:1px solid var(--border);box-shadow:var(--shadow);z-index:20;white-space:nowrap}
+/* face review cell */
+.fcell{position:relative;aspect-ratio:1;border-radius:6px;overflow:hidden;cursor:pointer;background:var(--surface-2)}
+.fcell .face{width:100%;height:100%;border-radius:0;--fs:104px}
+.fcell.sel .face{filter:brightness(.72)}
+.fcell.sel::after{content:"";position:absolute;inset:0;border-radius:6px;box-shadow:inset 0 0 0 2px var(--accent)}
+.fcell .chk{position:absolute;left:5px;top:5px;width:18px;height:18px;border-radius:5px;background:var(--accent);color:var(--accent-contrast);display:grid;place-items:center;z-index:2}
+.fcell .chk .i{width:12px;height:12px;stroke-width:2.2}
+.fcell .cv{position:absolute;right:5px;bottom:5px;z-index:2;height:18px;padding:0 6px;border-radius:999px;background:rgba(10,10,10,.66);color:#fff;font-size:11px;display:flex;align-items:center;gap:3px}
+.fcell.cur::before{content:"";position:absolute;inset:0;z-index:2;border-radius:6px;box-shadow:inset 0 0 0 2px var(--text)}
+.peek{position:absolute;z-index:25;width:260px;padding:8px;border-radius:var(--r-card);background:var(--surface-1);border:1px solid var(--border);box-shadow:var(--shadow)}
+.peek .ph2{position:relative;height:170px;border-radius:6px;overflow:hidden}
+/* quality rail */
+.qrail{position:relative;display:flex;align-items:center;gap:12px;height:26px;font-size:11px;color:var(--text-dim)}
+.qrail .bar{flex:1;height:4px;border-radius:2px;background:var(--surface-3);position:relative}
+.qrail .bar i{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:var(--text-faint);opacity:.55}
+.qrail .mk{position:absolute;top:-5px;width:2px;height:14px;background:var(--warning);border-radius:1px}
+/* reliability */
+.rel{display:inline-flex;align-items:center;gap:6px;font-size:11px}
+.rel b{display:inline-flex;gap:2px}
+.rel b i{width:12px;height:4px;border-radius:2px;background:var(--surface-3)}
+.rel b i.on{background:var(--accent)}
+.rel.low b i.on{background:var(--warning)}
+/* date review */
+.drow{display:flex;align-items:center;gap:12px;padding:8px 12px;border-radius:var(--r-ctl);cursor:pointer;border:1px solid transparent}
+.drow:hover{background:var(--surface-2)}
+.drow.cur{background:var(--surface-2);border-color:var(--accent)}
+.drow .th{width:48px;height:48px;border-radius:3px;flex:none;position:relative;overflow:hidden}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:2px;text-align:center;font-size:12px}
+.cal span{height:30px;display:grid;place-items:center;border-radius:6px;color:var(--text)}
+.cal span.h{height:22px;font-size:11px;color:var(--text-faint)}
+.cal span.o{color:var(--text-faint)}
+.cal span.on{background:var(--accent);color:var(--accent-contrast);font-weight:600}
+.cal span.old{box-shadow:inset 0 0 0 1px var(--border)}
+/* many-copy filmstrip */
+.fm{display:flex;gap:2px;overflow:hidden}
+.fi{position:relative;width:60px;height:60px;flex:none;border-radius:3px;overflow:hidden;cursor:pointer}
+.fi.keep{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--accent)}
+.fi.cmp{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--text)}
+.fi.drop .ph{filter:brightness(.55) saturate(.6)}
+.fi .mk{position:absolute;left:3px;top:3px;width:16px;height:16px;border-radius:50%;display:grid;place-items:center;background:rgba(10,10,10,.7);color:#fff;z-index:2}
+.fi .mk .i{width:10px;height:10px;stroke-width:2.2}
+.fi.keep .mk{background:var(--accent);color:var(--accent-contrast)}
+/* error page */
+.errp{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center;flex:1}
+.stack{font:12px/1.6 ui-monospace,Menlo,monospace;color:var(--text-dim);background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r-ctl);padding:12px 14px;text-align:left;white-space:pre;overflow:hidden;user-select:text}

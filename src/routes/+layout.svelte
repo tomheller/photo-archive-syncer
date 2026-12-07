@@ -1,6 +1,7 @@
 <script lang="ts">
   import '#lib/tokens.css';
   import '#lib/pas.css';
+  import '#lib/pas-additions.css';
   import Sidebar from '#lib/components/Sidebar.svelte';
   import JobTray from '#lib/components/JobTray.svelte';
   import Toasts from '#lib/components/Toasts.svelte';

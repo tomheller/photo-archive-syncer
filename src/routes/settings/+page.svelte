@@ -3,6 +3,9 @@
   import Icon from '#lib/components/Icon.svelte';
   import { ui } from '#lib/ui.svelte';
   import { toasts } from '#lib/toasts.svelte';
+  import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
+  import { people } from '#lib/people.svelte';
+  import type { FaceStats } from '#lib/api';
   import { fmtBytes } from '#lib/format';
   import { inTauri, settingsOverview, backupNow, setLibrary, pickFolder, type SettingsOverview } from '#lib/api';
   import { mockSettings, mockBackup } from '#lib/mock/settings';
@@ -10,7 +13,21 @@
   let o = $state<SettingsOverview | null>(null);
   let busy = $state(false);
   const load = async () => { o = await (inTauri ? settingsOverview() : mockSettings()); };
-  onMount(() => void load());
+  let fs = $state<FaceStats | null>(null);
+  let confirmFaces = $state(false);
+  const loadFaces = async () => { fs = await people.stats(); };
+  onMount(() => { void load(); void loadFaces(); });
+  async function opt(key: 'auto' | 'paused') {
+    if (!fs) return;
+    const v = !fs[key];
+    await people.setOption(key, v);
+    await loadFaces();
+  }
+  async function wipeFaces() {
+    confirmFaces = false;
+    try { await people.deleteAll(); toasts.show('Face data deleted. Your photos were not touched.'); await loadFaces(); }
+    catch (e) { toasts.show(String(e instanceof Error ? e.message : e)); }
+  }
   const when = (t: number) => new Date(t * 1000).toLocaleString('en', { dateStyle: 'medium', timeStyle: 'short' });
 
   async function backup() {
@@ -58,6 +75,18 @@
       </section>
 
       <section>
+        <h2 class="h15">Face recognition</h2>
+        <div class="card">
+          <p class="dim t12">Faces are found and grouped on this computer. Nothing is uploaded, and no one is named unless you name them.</p>
+          {#if fs}
+            <div class="row"><span>Scan automatically after an import</span><button class="sw" class:on={fs.auto} role="switch" aria-checked={fs.auto} aria-label="Scan automatically after an import" onclick={() => opt('auto')}></button></div>
+            <div class="row"><span>Pause scanning</span><button class="sw" class:on={fs.paused} role="switch" aria-checked={fs.paused} aria-label="Pause scanning" onclick={() => opt('paused')}></button></div>
+            <div class="row"><span class="dim t12">{fs.faces.toLocaleString('en')} faces · {fs.people.toLocaleString('en')} people · {fmtBytes(fs.bytes)}</span><button class="btn out-d" disabled={fs.faces === 0} onclick={() => (confirmFaces = true)}>Delete all face data…</button></div>
+          {/if}
+        </div>
+      </section>
+
+      <section>
         <h2 class="h15">Tools</h2>
         <div class="card">
           {#each o.tools as t (t.name)}
@@ -97,6 +126,10 @@
     {/if}
   </div>
 </div>
+
+{#if confirmFaces}
+  <ConfirmDialog title="Delete all face data?" body="This removes every found face, group and name from People. Your photos are not touched. You can scan again whenever you like." confirmLabel="Delete face data" danger onconfirm={wipeFaces} oncancel={() => (confirmFaces = false)} />
+{/if}
 
 <style>
   .build { margin-top: 24px; }

@@ -85,6 +85,7 @@
 .content{flex:1;min-height:0;position:relative;overflow:hidden}
 .scroll{position:absolute;inset:0;overflow:hidden;padding:0 52px 0 20px}
 .scroll.wide{padding:0 28px 0 28px}
+.scroll.y{overflow-y:auto}
 .page-in{padding:24px 28px}
 
 /* sections & grid */

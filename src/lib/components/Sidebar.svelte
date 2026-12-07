@@ -15,10 +15,11 @@
     { href: '/favorites', label: 'Favorites', icon: 'heart' },
     { href: '/trips', label: 'Trips', icon: 'map' },
     { href: '/chats', label: 'Chats', icon: 'chat' },
-    { href: '/duplicates', label: 'Duplicates', icon: 'copy' },
     { href: '/people', label: 'People', icon: 'person' },
-    { href: '/dates', label: 'Review dates', icon: 'calendar' }
+    { href: '/duplicates', label: 'Duplicates', icon: 'copy' },
   ];
+  // People sits after Chats. Review dates is a transient inbox: it only shows while something needs a look.
+  const dates: Item = { href: '/dates', label: 'Review dates', icon: 'calendar' };
   const badgeFor = (it: Item) => (it.href === '/duplicates' && dups.total > 0 ? dups.total.toLocaleString('en') : it.href === '/dates' && dateReview.total > 0 ? dateReview.total.toLocaleString('en') : it.badge);
   const bottom: Item[] = [
     { href: '/trash', label: 'Trash', icon: 'trash' },
@@ -57,6 +58,7 @@
     {#if !c}<span>Photo Archive</span>{/if}
   </div>
   {#each top as it (it.href)}{@render nav(it)}{/each}
+  {#if dateReview.total > 0 || active('/dates')}{@render nav(dates)}{/if}
   <div class="sep"></div>
   <a class="nav" class:on={active('/devices')} href="/devices" title="Devices" aria-label="Devices">
     <Icon name="phone" size="l" />

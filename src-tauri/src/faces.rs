@@ -407,6 +407,9 @@ pub struct FaceRef {
     pub h: f64,
     pub img_w: i64,
     pub img_h: i64,
+    /// When the photo was taken (local day = utc + offset), for the preview.
+    pub taken_at_utc: i64,
+    pub utc_offset_min: i64,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -428,6 +431,9 @@ pub struct PeopleOverview {
     pub scanned: i64,
     /// Groups with a single face are left out of `people` (usually a bystander); this is how many.
     pub singles: i64,
+    /// Faces found in total, and whether the user has agreed to scanning (first use shows an explanation).
+    pub faces: i64,
+    pub consent: bool,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -435,14 +441,33 @@ pub struct PeopleOverview {
 pub struct PersonDetail {
     #[serde(flatten)]
     pub card: PersonCard,
+    /// Faces from `offset` on, most typical of this person first.
     pub shown: Vec<FaceRef>,
+    pub offset: usize,
+    /// First and last photo date (UTC seconds) and photos per year, for the page header.
+    pub first_utc: Option<i64>,
+    pub last_utc: Option<i64>,
+    pub years: Vec<YearCount>,
+    /// Faces that look least like the rest, worth a second look; `sure` of the faces before them are typical.
+    pub to_check: i64,
+    pub sure: i64,
 }
+
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct YearCount {
+    pub year: i32,
+    pub photos: i64,
+}
+
+/// Below this similarity to the rest of the group a face is shown as "to check".
+const CHECK: f32 = 0.32;
 
 fn face_from_row(r: &rusqlite::Row, o: usize) -> rusqlite::Result<FaceRef> {
-    Ok(FaceRef { id: r.get(o)?, asset_id: r.get(o + 1)?, x: r.get(o + 2)?, y: r.get(o + 3)?, w: r.get(o + 4)?, h: r.get(o + 5)?, img_w: r.get(o + 6)?, img_h: r.get(o + 7)? })
+    Ok(FaceRef { id: r.get(o)?, asset_id: r.get(o + 1)?, x: r.get(o + 2)?, y: r.get(o + 3)?, w: r.get(o + 4)?, h: r.get(o + 5)?, img_w: r.get(o + 6)?, img_h: r.get(o + 7)?, taken_at_utc: r.get(o + 8)?, utc_offset_min: r.get(o + 9)? })
 }
 
-const FACE_COLS: &str = "f.id, f.asset_id, f.x, f.y, f.w, f.h, f.img_w, f.img_h";
+const FACE_COLS: &str = "f.id, f.asset_id, f.x, f.y, f.w, f.h, f.img_w, f.img_h, a.taken_at_utc, a.utc_offset_min";
 
 fn cover_of(conn: &Connection, person: i64) -> Result<Option<FaceRef>> {
     // the face the user picked, if it is still theirs and its photo is not in the Trash; otherwise the clearest one
@@ -479,34 +504,104 @@ pub fn list_people(conn: &Connection, include_singles: bool) -> Result<PeopleOve
         [],
         |r| r.get(0),
     )?;
-    Ok(PeopleOverview { people, pending, scanned, singles })
+    let faces: i64 = conn.query_row("SELECT count(*) FROM faces", [], |r| r.get(0))?;
+    let consent = crate::db::get_setting(conn, "faces_consent")?.as_deref() == Some("1") || scanned > 0;
+    Ok(PeopleOverview { people, pending, scanned, singles, faces, consent })
 }
 
-/// One person with their `limit` clearest faces (0: just the card, for pages that only need the name and counts).
-pub fn get_person(conn: &Connection, id: i64, limit: usize) -> Result<PersonDetail> {
+/// One person. `limit` faces are returned from `offset` on, ordered from the most typical of this person to the least
+/// (mistakes collect at the end). Limit 0 returns just the card and the header statistics.
+pub fn get_person(conn: &Connection, id: i64, offset: usize, limit: usize) -> Result<PersonDetail> {
     let name: Option<String> = conn.query_row("SELECT name FROM people WHERE id = ?1", [id], |r| r.get(0))?;
     let (faces, photos): (i64, i64) = conn.query_row(
         "SELECT count(*), count(DISTINCT f.asset_id) FROM faces f JOIN assets a ON a.id = f.asset_id AND a.trashed_at IS NULL WHERE f.person_id = ?1",
         [id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let shown: Vec<FaceRef> = if limit == 0 {
-        vec![]
-    } else {
-        let sql = format!(
-            "SELECT {FACE_COLS} FROM faces f JOIN assets a ON a.id = f.asset_id AND a.trashed_at IS NULL WHERE f.person_id = ?1 ORDER BY f.score * f.w * f.h DESC LIMIT ?2"
-        );
-        let mut s = conn.prepare(&sql)?;
-        let rows = s.query_map(params![id, limit as i64], |r| face_from_row(r, 0))?;
+    let (first_utc, last_utc): (Option<i64>, Option<i64>) = conn.query_row(
+        "SELECT min(a.taken_at_utc), max(a.taken_at_utc) FROM faces f JOIN assets a ON a.id = f.asset_id AND a.trashed_at IS NULL WHERE f.person_id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let years: Vec<YearCount> = {
+        let mut s = conn.prepare(
+            "SELECT CAST(strftime('%Y', a.taken_at_utc + a.utc_offset_min * 60, 'unixepoch') AS INTEGER) y, count(DISTINCT a.id)
+             FROM faces f JOIN assets a ON a.id = f.asset_id AND a.trashed_at IS NULL WHERE f.person_id = ?1 GROUP BY y ORDER BY y",
+        )?;
+        let rows = s.query_map([id], |r| Ok(YearCount { year: r.get(0)?, photos: r.get(1)? }))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
-    Ok(PersonDetail { card: PersonCard { id, name, faces, photos, cover: cover_of(conn, id)? }, shown })
+    // typicality: similarity of each face to the average of the group
+    let mut ranked: Vec<(i64, f32, f64)> = {
+        let mut s = conn.prepare("SELECT f.id, f.embedding, f.score * f.w * f.h FROM faces f JOIN assets a ON a.id = f.asset_id AND a.trashed_at IS NULL WHERE f.person_id = ?1")?;
+        let rows: Vec<(i64, Vec<u8>, f64)> = s.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+        let embs: Vec<Vec<f32>> = rows.iter().map(|r| from_blob(&r.1)).collect();
+        let mut centroid = vec![0f32; DIM];
+        for e in &embs {
+            centroid.iter_mut().zip(e).for_each(|(c, x)| *c += x);
+        }
+        normalize(&mut centroid);
+        rows.iter().zip(&embs).map(|(r, e)| (r.0, dot(&centroid, e), r.2)).collect()
+    };
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.2.total_cmp(&a.2)));
+    let sure = ranked.iter().filter(|r| r.1 >= CHECK).count() as i64;
+    let to_check = if ranked.len() >= 8 { ranked.len() as i64 - sure } else { 0 };
+    let ids: Vec<i64> = ranked.iter().skip(offset).take(limit).map(|r| r.0).collect();
+    let mut shown = Vec::with_capacity(ids.len());
+    if !ids.is_empty() {
+        let sql = format!("SELECT {FACE_COLS} FROM faces f JOIN assets a ON a.id = f.asset_id WHERE f.id = ?1");
+        let mut s = conn.prepare(&sql)?;
+        for fid in ids {
+            shown.push(s.query_row([fid], |r| face_from_row(r, 0))?);
+        }
+    }
+    Ok(PersonDetail { card: PersonCard { id, name, faces, photos, cover: cover_of(conn, id)? }, shown, offset, first_utc, last_utc, years, to_check, sure })
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SimilarPerson {
+    #[serde(flatten)]
+    pub card: PersonCard,
+    /// Average similarity between the two groups' faces (about 0.3 unlikely, 0.45 very likely).
+    pub sim: f32,
+}
+
+/// The groups whose faces most resemble this person's: merge candidates.
+pub fn similar_people(conn: &Connection, id: i64, limit: usize) -> Result<Vec<SimilarPerson>> {
+    let mut sums: Vec<(i64, Vec<f32>, usize)> = vec![];
+    {
+        let mut s = conn.prepare("SELECT f.person_id, f.embedding FROM faces f JOIN people p ON p.id = f.person_id WHERE p.hidden = 0")?;
+        let mut rows = s.query([])?;
+        while let Some(r) = rows.next()? {
+            let (pid, blob): (i64, Vec<u8>) = (r.get(0)?, r.get(1)?);
+            let e = from_blob(&blob);
+            match sums.iter_mut().find(|x| x.0 == pid) {
+                Some(x) => {
+                    x.1.iter_mut().zip(&e).for_each(|(a, b)| *a += b);
+                    x.2 += 1;
+                }
+                None => sums.push((pid, e, 1)),
+            }
+        }
+    }
+    let Some(me) = sums.iter().find(|x| x.0 == id) else { return Ok(vec![]) };
+    let mut scored: Vec<(i64, f32)> = sums.iter().filter(|x| x.0 != id).map(|x| (x.0, dot(&me.1, &x.1) / (me.2 * x.2) as f32)).filter(|x| x.1 >= 0.22).collect();
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut out = vec![];
+    for (pid, sim) in scored.into_iter().take(limit) {
+        let d = get_person(conn, pid, 0, 0)?;
+        if d.card.faces > 0 {
+            out.push(SimilarPerson { card: d.card, sim });
+        }
+    }
+    Ok(out)
 }
 
 /// The people recognised in one item, one entry per face, named people and bigger faces first.
 pub fn people_in(conn: &Connection, asset: i64) -> Result<Vec<crate::query::PersonInPhoto>> {
     let sql = format!(
-        "SELECT p.id, p.name, {FACE_COLS} FROM faces f JOIN people p ON p.id = f.person_id
+        "SELECT p.id, p.name, {FACE_COLS} FROM faces f JOIN people p ON p.id = f.person_id JOIN assets a ON a.id = f.asset_id
          WHERE f.asset_id = ?1 AND p.hidden = 0 ORDER BY (p.name IS NOT NULL) DESC, f.w * f.h DESC"
     );
     let mut s = conn.prepare(&sql)?;
@@ -536,18 +631,68 @@ pub fn set_hidden(conn: &Connection, id: i64, hidden: bool) -> Result<()> {
     Ok(())
 }
 
+/// What a merge changed, so it can be undone: the absorbed person comes back with exactly their faces.
+#[derive(Debug, Serialize, serde::Deserialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeUndo {
+    pub name: Option<String>,
+    pub hidden: bool,
+    pub cover_face_id: Option<i64>,
+    pub into: i64,
+    /// (face id, was placed by the user)
+    pub faces: Vec<(i64, bool)>,
+    /// The target's name before the merge (it may have taken the absorbed person's name).
+    pub into_name: Option<String>,
+}
+
 /// Fold other people into `into`. The result keeps a name if either side had one; the moved faces count as placed by the user.
-pub fn merge(conn: &mut Connection, ids: &[i64], into: i64) -> Result<()> {
+pub fn merge(conn: &mut Connection, ids: &[i64], into: i64) -> Result<Vec<MergeUndo>> {
     let tx = conn.transaction()?;
+    let mut undo = vec![];
     for &from in ids.iter().filter(|&&i| i != into) {
-        let name: Option<String> = tx.query_row("SELECT name FROM people WHERE id = ?1", [from], |r| r.get(0))?;
+        let (name, hidden, cover): (Option<String>, bool, Option<i64>) = tx.query_row("SELECT name, hidden, cover_face_id FROM people WHERE id = ?1", [from], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let into_name: Option<String> = tx.query_row("SELECT name FROM people WHERE id = ?1", [into], |r| r.get(0))?;
+        let faces: Vec<(i64, bool)> = {
+            let mut s = tx.prepare("SELECT id, locked FROM faces WHERE person_id = ?1")?;
+            let rows = s.query_map([from], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
         tx.execute("UPDATE faces SET person_id = ?1, locked = 1 WHERE person_id = ?2", params![into, from])?;
         tx.execute(
             "UPDATE people SET name = coalesce(name, ?2), cover_face_id = coalesce(cover_face_id, (SELECT cover_face_id FROM people WHERE id = ?3)) WHERE id = ?1",
             params![into, name, from],
         )?;
         tx.execute("DELETE FROM people WHERE id = ?1", [from])?;
+        undo.push(MergeUndo { name, hidden, cover_face_id: cover, into, faces, into_name });
     }
+    tx.commit()?;
+    Ok(undo)
+}
+
+/// Take a merge back: the absorbed person returns (as a new entry) with the faces they had.
+pub fn unmerge(conn: &mut Connection, u: &MergeUndo) -> Result<i64> {
+    let tx = conn.transaction()?;
+    tx.execute("INSERT INTO people (name, hidden, created_at) VALUES (?1, ?2, strftime('%s','now'))", params![u.name, u.hidden])?;
+    let pid = tx.last_insert_rowid();
+    for (fid, locked) in &u.faces {
+        tx.execute("UPDATE faces SET person_id = ?1, locked = ?2 WHERE id = ?3 AND person_id = ?4", params![pid, locked, fid, u.into])?;
+    }
+    if let Some(c) = u.cover_face_id {
+        tx.execute("UPDATE people SET cover_face_id = ?2 WHERE id = ?1 AND EXISTS (SELECT 1 FROM faces WHERE id = ?2 AND person_id = ?1)", params![pid, c])?;
+    }
+    // the target gets its old name back if it had only taken the absorbed person's
+    tx.execute("UPDATE people SET name = ?2 WHERE id = ?1 AND name IS ?3", params![u.into, u.into_name, u.name])?;
+    tx.commit()?;
+    Ok(pid)
+}
+
+/// Put faces (back) with a person. Faces left with no person that was unnamed vanish with them.
+pub fn move_faces(conn: &mut Connection, face_ids: &[i64], person: i64) -> Result<()> {
+    let tx = conn.transaction()?;
+    for f in face_ids {
+        tx.execute("UPDATE faces SET person_id = ?1, locked = 1 WHERE id = ?2", params![person, f])?;
+    }
+    tx.execute("DELETE FROM people WHERE name IS NULL AND id NOT IN (SELECT person_id FROM faces WHERE person_id IS NOT NULL)", [])?;
     tx.commit()?;
     Ok(())
 }
@@ -566,6 +711,40 @@ pub fn split_off(conn: &mut Connection, face_ids: &[i64]) -> Result<i64> {
     tx.execute("DELETE FROM people WHERE name IS NULL AND id NOT IN (SELECT person_id FROM faces WHERE person_id IS NOT NULL)", [])?;
     tx.commit()?;
     Ok(pid)
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FaceStats {
+    pub faces: i64,
+    pub people: i64,
+    /// Roughly what the face data takes in the library database.
+    pub bytes: i64,
+    pub auto: bool,
+    pub paused: bool,
+}
+
+pub fn stats(conn: &Connection) -> Result<FaceStats> {
+    let faces: i64 = conn.query_row("SELECT count(*) FROM faces", [], |r| r.get(0))?;
+    let people = count_people(conn)?;
+    Ok(FaceStats {
+        faces,
+        people,
+        bytes: faces * (DIM as i64 * 4 + 80),
+        auto: crate::db::get_setting(conn, "faces_auto")?.as_deref() != Some("0"),
+        paused: crate::db::get_setting(conn, "faces_paused")?.as_deref() == Some("1"),
+    })
+}
+
+/// Forget everything the face scan found. Photos are not touched; the next scan starts from scratch.
+pub fn delete_all(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM faces", [])?;
+    tx.execute("DELETE FROM face_scans", [])?;
+    tx.execute("DELETE FROM people", [])?;
+    tx.execute("DELETE FROM settings WHERE key = 'faces_consent'", [])?;
+    tx.commit()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -649,7 +828,7 @@ mod tests {
         assert_eq!(p, moved);
         // merge back keeps the name and removes the empty person
         merge(&mut c, &[moved], pid).unwrap();
-        assert_eq!(get_person(&c, pid, 50).unwrap().card.faces, 2);
+        assert_eq!(get_person(&c, pid, 0, 50).unwrap().card.faces, 2);
         assert_eq!(list_people(&c, true).unwrap().people.len(), 2);
     }
 
@@ -684,9 +863,9 @@ mod tests {
         group(&mut c).unwrap();
         let pid: i64 = c.query_row("SELECT person_id FROM faces WHERE id = ?1", [f1], |r| r.get(0)).unwrap();
         c.execute("UPDATE faces SET w = .3, h = .3 WHERE id = ?1", [f1]).unwrap(); // f1 is the clearest by default
-        assert_eq!(get_person(&c, pid, 50).unwrap().card.cover.unwrap().id, f1);
+        assert_eq!(get_person(&c, pid, 0, 50).unwrap().card.cover.unwrap().id, f1);
         set_cover(&c, pid, f2).unwrap();
-        assert_eq!(get_person(&c, pid, 50).unwrap().card.cover.unwrap().id, f2);
+        assert_eq!(get_person(&c, pid, 0, 50).unwrap().card.cover.unwrap().id, f2);
         assert_eq!(list_people(&c, true).unwrap().people[0].cover.as_ref().unwrap().id, f2);
         // a face of someone else cannot be the cover
         let other = add_face(&c, 3, &unit(10));
@@ -695,7 +874,63 @@ mod tests {
         // merging a person with a chosen cover into one without keeps the choice
         let p2: i64 = c.query_row("SELECT person_id FROM faces WHERE id = ?1", [other], |r| r.get(0)).unwrap();
         merge(&mut c, &[pid], p2).unwrap();
-        assert_eq!(get_person(&c, p2, 50).unwrap().card.cover.unwrap().id, f2);
+        assert_eq!(get_person(&c, p2, 0, 50).unwrap().card.cover.unwrap().id, f2);
+    }
+
+    #[test]
+    fn merge_can_be_undone_and_similar_people_are_suggested() {
+        let mut c = db();
+        let a = unit(11);
+        for i in 0..3 { add_face(&c, 10 + i, &near(&a, i as usize, 0.25)); }
+        // a distant look-alike (a mildly different fingerprint) and a stranger
+        let alike = near(&a, 50, 1.6);
+        for i in 0..2 { add_face(&c, 20 + i, &near(&alike, i as usize, 0.05)); }
+        add_face(&c, 30, &unit(12));
+        group(&mut c).unwrap();
+        let big: i64 = c.query_row("SELECT person_id FROM faces WHERE asset_id = 10", [], |r| r.get(0)).unwrap();
+        rename(&c, big, "Mia").unwrap();
+        let other: i64 = c.query_row("SELECT person_id FROM faces WHERE asset_id = 30", [], |r| r.get(0)).unwrap();
+        rename(&c, other, "Alex").unwrap();
+        let sim = similar_people(&c, big, 3).unwrap();
+        assert!(sim.iter().all(|s| s.card.id != big));
+        let un: i64 = c.query_row("SELECT person_id FROM faces WHERE asset_id = 30", [], |r| r.get(0)).unwrap();
+        let n0 = get_person(&c, big, 0, 0).unwrap().card.faces;
+        let undo = merge(&mut c, &[other], big).unwrap();
+        assert_eq!(get_person(&c, big, 0, 0).unwrap().card.faces, n0 + 1);
+        assert_eq!(un, other);
+        let back = unmerge(&mut c, &undo[0]).unwrap();
+        assert_eq!(get_person(&c, big, 0, 0).unwrap().card.faces, n0);
+        let d = get_person(&c, back, 0, 0).unwrap();
+        assert_eq!((d.card.faces, d.card.name.as_deref()), (1, Some("Alex")));
+    }
+
+    #[test]
+    fn typical_faces_come_first_and_odd_ones_are_flagged() {
+        let mut c = db();
+        let a = unit(13);
+        for i in 0..9 { add_face(&c, 40 + i, &near(&a, i as usize, 0.15)); }
+        let odd = add_face(&c, 60, &unit(14));
+        group(&mut c).unwrap();
+        let pid: i64 = c.query_row("SELECT person_id FROM faces WHERE asset_id = 40", [], |r| r.get(0)).unwrap();
+        // force the odd one into the group (as an automatic grouping mistake would)
+        c.execute("UPDATE faces SET person_id = ?1 WHERE id = ?2", params![pid, odd]).unwrap();
+        let d = get_person(&c, pid, 0, 20).unwrap();
+        assert_eq!(d.shown.last().unwrap().id, odd);
+        assert_eq!(d.to_check, 1);
+        assert_eq!(d.sure, 9);
+        let tail = get_person(&c, pid, 9, 5).unwrap();
+        assert_eq!((tail.shown.len(), tail.shown[0].id), (1, odd));
+    }
+
+    #[test]
+    fn face_data_can_be_counted_and_deleted() {
+        let mut c = db();
+        add_face(&c, 1, &unit(15));
+        group(&mut c).unwrap();
+        assert_eq!(stats(&c).unwrap().faces, 1);
+        delete_all(&mut c).unwrap();
+        let st = stats(&c).unwrap();
+        assert_eq!((st.faces, st.people), (0, 0));
     }
 
     #[test]

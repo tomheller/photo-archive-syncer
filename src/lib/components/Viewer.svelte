@@ -3,6 +3,8 @@
   import Icon from './Icon.svelte';
   import FaceCrop from './FaceCrop.svelte';
   import { library } from '#lib/library.svelte';
+  import { people } from '#lib/people.svelte';
+  import { toasts } from '#lib/toasts.svelte';
   import { inTauri, mediaUrl, thumbUrl, getDetail, type Detail } from '#lib/api';
   import { fmtBytes, fmtDateTime, DATE_SOURCE, waLabel } from '#lib/format';
 
@@ -14,6 +16,16 @@
   let chromeVisible = $state(true);
   let idle: ReturnType<typeof setTimeout>;
   let detail = $state<Detail | null>(null);
+  let drafts = $state<Record<number, string>>({});
+  async function nameFace(pid: number) {
+    const v = (drafts[pid] ?? '').trim();
+    if (!v || !detail) return;
+    try {
+      await people.rename(pid, v);
+      detail = { ...detail, people: detail.people?.map((x) => (x.id === pid ? { ...x, name: v } : x)) };
+      toasts.show(`Named ${v}. Applies to every photo of this person.`);
+    } catch (e) { toasts.show(String(e)); }
+  }
   let fellBack = $state<number | null>(null); // asset id whose original failed to decode (e.g. HEIC)
 
   const item = $derived(library.item(index));
@@ -112,7 +124,15 @@
         <h4 class="up" style="margin:20px 0 8px">People</h4>
         <div class="fx wrap g8">
           {#each detail.people as p (p.face.id)}
-            <a class="pchip" href="/people/{p.id}" onclick={onclose} title={p.name ?? 'Not named yet'}><span class="pf"><FaceCrop face={p.face} size={256} round /></span><span class="t12">{p.name ?? 'Unnamed'}</span></a>
+            {#if p.name}
+              <a class="pchip" href="/people/{p.id}" onclick={onclose} title={p.name}><FaceCrop face={p.face} size={256} px={24} /><span class="t12">{p.name}</span></a>
+            {:else}
+              <div class="nameface">
+                <a class="pchip unn" href="/people/{p.id}" onclick={onclose} title="Not named yet"><FaceCrop face={p.face} size={256} px={24} /><span class="t12">Unnamed</span></a>
+                <input class="nf" placeholder="Name this face" aria-label="Name this face" bind:value={drafts[p.id]} onkeydown={(e) => e.key === 'Enter' && void nameFace(p.id)} />
+                {#if drafts[p.id]?.trim()}<button class="btn pri sm" onclick={() => nameFace(p.id)}>Save</button>{/if}
+              </div>
+            {/if}
           {/each}
         </div>
       {/if}
@@ -152,9 +172,11 @@
   .fav { color: var(--favorite); }
   .pchip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 3px; border-radius: 999px; background: var(--surface-2); color: inherit; text-decoration: none; }
   .pchip:hover { background: var(--surface-3); }
-  .pf { width: 24px; flex: none; }
   .triplink { color: var(--accent); text-decoration: none; } .triplink:hover { text-decoration: underline; }
   .btn { height: 32px; min-width: 32px; padding: 0 8px; gap: 6px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; border: 1px solid transparent; background: none; color: inherit; cursor: pointer; }
   .btn:hover { background: rgba(255,255,255,.1); } .btn.on { background: var(--accent-soft); border-color: var(--accent); }
   @media (prefers-reduced-motion: reduce) { .info { animation: none; } }
+  .nameface { display: flex; align-items: center; gap: 6px; width: 100%; }
+  .nf { flex: 1; min-width: 0; height: 28px; padding: 0 8px; border-radius: 6px; background: var(--surface-2); border: 1px solid var(--border); color: inherit; font: inherit; font-size: 12px; }
+  .nf:focus { outline: none; border-color: var(--accent); }
 </style>
