@@ -333,6 +333,16 @@ fn link_existing(tx: &rusqlite::Transaction, source_id: i64, entry: &Entry, hash
                 if let (Some(lat), Some(lon)) = (sc.lat, sc.lon) {
                     tx.execute("UPDATE assets SET lat = ?2, lon = ?3, geo_source = 'takeout' WHERE id = ?1 AND lat IS NULL", params![id, lat, lon])?;
                 }
+                // The same photo often sits in several Takeout folders (its year folder and an album), and only some copies
+                // have a sidecar. Whichever copy is read first creates the asset, so a later copy's sidecar must still be able
+                // to replace a guessed date (file time, file name, video tag). A date from the photo itself is never replaced.
+                if let Some(t) = sc.taken_utc {
+                    tx.execute(
+                        "UPDATE assets SET taken_at_utc = ?2, utc_offset_min = ?3, taken_at_source = 'exif'
+                         WHERE id = ?1 AND taken_at_source IN ('mtime','filename','video_meta')",
+                        params![id, t, dates::system_offset_at(t)],
+                    )?;
+                }
             }
             Ok(true)
         }

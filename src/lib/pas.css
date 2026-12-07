@@ -2,6 +2,7 @@
 
 .app{font:13px/1.45 var(--ui);color:var(--text);background:var(--bg);width:100%;height:100vh;display:flex;overflow:hidden;position:relative;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
 .app *{box-sizing:border-box}
+.app[data-theme=dark]{color-scheme:dark}.app[data-theme=light]{color-scheme:light}
 .app h1,.app h2,.app h3,.app h4,.app p{margin:0;font-weight:inherit}
 :where(.app) button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:inherit}
 :where(.app) a{color:inherit;text-decoration:none}
@@ -118,6 +119,7 @@
 .tile .chk .i{width:12px;height:12px;stroke-width:2.2}
 .tile.sk{background:var(--surface-2)}
 .tile.sk::before{content:"";position:absolute;inset:0;background:linear-gradient(100deg,transparent 30%,var(--surface-3) 50%,transparent 70%);background-size:200% 100%;animation:shim 1.4s linear infinite}
+.vg .tile.sk::before{animation:none;background:none}
 .tile.bad{display:grid;place-items:center;color:var(--text-faint);background:var(--surface-2)}
 .tile .infm{position:absolute;right:3px;top:3px;width:14px;height:14px;border-top:2px dashed rgba(255,255,255,.85);border-right:2px dashed rgba(255,255,255,.85);border-top-right-radius:4px;z-index:2}
 .tile .play{position:absolute;left:50%;top:50%;width:34px;height:34px;margin:-17px 0 0 -17px;border-radius:50%;background:rgba(10,10,10,.5);color:#fff;display:grid;place-items:center;z-index:2}

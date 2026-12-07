@@ -120,4 +120,7 @@
   .scroller { position: absolute; inset: 0; overflow-y: auto; }
   a.dstrip { color: inherit; text-decoration: none; }
   a.dstrip:hover { background: var(--surface-2); }
+  /* text first, thumbnails packed against the arrow: the text column lines up from row to row whatever the copy count */
+  a.dstrip .dthumbs { order: 2; flex: none; justify-content: flex-end; }
+  a.dstrip > svg { order: 3; }
 </style>

@@ -514,6 +514,20 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_without_sidecar_does_not_pin_the_date_of_a_copy_with_one() {
+        let (dir, lib) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        let (p1, p2) = (dir.path().join("takeout-001.zip"), dir.path().join("takeout-002.zip"));
+        let bytes = jpeg_bytes(40);
+        // year-folder copy first and without a sidecar, album copy second with one
+        write_zip(&p1, &[(&format!("{G}/Photos from 2024/same.jpg"), bytes.clone())]);
+        write_zip(&p2, &[(&format!("{G}/Album/same.jpg"), bytes), (&format!("{G}/Album/same.jpg.json"), sidecar_json("same.jpg", T, None, false))]);
+        let mut conn = db::open_in_memory().unwrap();
+        run(&mut conn, lib.path(), &[p1, p2]);
+        let (n, taken): (i64, i64) = conn.query_row("SELECT count(*), max(taken_at_utc) FROM assets", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((n, taken), (1, T), "one asset, dated by the sidecar rather than the zip's file time");
+    }
+
+    #[test]
     fn google_favorites_and_location_enrich_a_photo_already_in_the_library() {
         let (dir, lib) = (TempDir::new().unwrap(), TempDir::new().unwrap());
         // the same bytes arrive first from a phone (no location, not a favorite), then from Takeout

@@ -103,7 +103,7 @@
     </div>
   {:else if group}
     <div class="wrap">
-      <div class="panes" style="grid-template-columns:repeat({group.members.length},minmax(0,1fr))">
+      <div class="panes" style="grid-template-columns:repeat({group.members.length},minmax(min(100%,340px),1fr))">
         {#each group.members as m, i (m.assetId)}
           <ComparePane member={m} bind:view keep={keepId === m.assetId} recommended={recommended === m.assetId} reason={group.reason} index={i} onkeep={() => (keepId = m.assetId)} />
         {/each}
@@ -122,6 +122,6 @@
 
 <style>
   .wrap { position: absolute; inset: 0; display: flex; flex-direction: column; padding: 16px 20px 0; gap: 12px; }
-  .panes { flex: 1; min-height: 0; display: grid; gap: 12px; }
+  .panes { flex: 1; min-height: 0; display: grid; gap: 12px; overflow-x: auto; padding-bottom: 4px; }
   .bar { display: flex; align-items: center; gap: 8px; padding: 12px 0 16px; border-top: 1px solid var(--border); }
 </style>

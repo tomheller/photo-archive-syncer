@@ -102,7 +102,7 @@
   .build { margin-top: 24px; }
   .bk { display: grid; grid-template-columns: 56px 1fr; gap: 2px 12px; margin: 6px 0 0; }
   .bk dd { margin: 0; }
-  .sscroll { position: absolute; inset: 0; overflow-y: auto; padding: 20px 28px 48px; max-width: 760px; }
+  .sscroll { position: absolute; inset: 0; overflow-y: auto; padding: 20px max(28px, calc(100% - 788px)) 48px 28px; }
   section { margin-bottom: 28px; }
   h2 { margin-bottom: 10px; }
   .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--r-card); padding: 6px 16px; }
