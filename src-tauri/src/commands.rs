@@ -66,7 +66,33 @@ pub fn library_info(state: State<AppState>) -> CmdResult<LibraryInfo> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct BuildInfo {
+    pub version: String,
+    pub commit: String,
+    /// Built from a working tree with uncommitted changes.
+    pub dirty: bool,
+    pub branch: String,
+    /// UTC, ISO 8601.
+    pub built_at: String,
+    /// "release" or "debug".
+    pub profile: String,
+}
+
+pub fn build_info() -> BuildInfo {
+    BuildInfo {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        commit: env!("PAS_GIT_COMMIT").to_string(),
+        dirty: env!("PAS_GIT_DIRTY") == "true",
+        branch: env!("PAS_GIT_BRANCH").to_string(),
+        built_at: env!("PAS_BUILD_DATE").to_string(),
+        profile: env!("PAS_PROFILE").to_string(),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SettingsOverview {
+    pub build: BuildInfo,
     pub version: String,
     pub library_path: String,
     pub data_dir: String,
@@ -97,6 +123,7 @@ pub fn settings_overview(state: State<AppState>) -> CmdResult<SettingsOverview> 
         ToolStatus { name: "rclone".into(), found: on_path("rclone"), hint: "Only to fetch Google Takeout zips from Google Drive.".into() },
     ];
     Ok(SettingsOverview {
+        build: build_info(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         library_path: lib.to_string_lossy().into_owned(),
         data_dir: state.db_path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),

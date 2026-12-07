@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "tauri": "tauri",
+    "install:local": "bash scripts/install-local.sh",
     "test": "vitest run"
   },
   "devDependencies": {

@@ -87,12 +87,21 @@
         </div>
       </section>
 
-      <p class="faint t12" style="margin-top:24px"><Icon name="grid" /> Photo Archive Syncer {o.version}</p>
+      <section class="build" aria-label="About this build">
+        <p class="faint t12"><Icon name="grid" /> Photo Archive Syncer {o.build.version}</p>
+        <dl class="faint t12 bk">
+          <dt>Commit</dt><dd><code>{o.build.commit}</code>{#if o.build.dirty} <span title="Built with uncommitted changes">+ local changes</span>{/if}{#if o.build.branch} · {o.build.branch}{/if}</dd>
+          <dt>Built</dt><dd>{new Date(o.build.builtAt).toLocaleString()} · {o.build.profile}</dd>
+        </dl>
+      </section>
     {/if}
   </div>
 </div>
 
 <style>
+  .build { margin-top: 24px; }
+  .bk { display: grid; grid-template-columns: 56px 1fr; gap: 2px 12px; margin: 6px 0 0; }
+  .bk dd { margin: 0; }
   .sscroll { position: absolute; inset: 0; overflow-y: auto; padding: 20px 28px 48px; max-width: 760px; }
   section { margin-bottom: 28px; }
   h2 { margin-bottom: 10px; }

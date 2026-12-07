@@ -158,7 +158,8 @@ export const chatsResolveBackup = (sourceId: number | null, backupPath: string, 
 export const chatsResolve = (sourceId: number, dbPath: string) => invoke<ResolveSummary>('chats_resolve', { sourceId, dbPath });
 export type ToolStatus = { name: string; found: boolean; hint: string };
 export type BackupInfo = { name: string; size: number; createdAt: number };
-export type SettingsOverview = { version: string; libraryPath: string; dataDir: string; items: number; dbBytes: number; backups: BackupInfo[]; tools: ToolStatus[] };
+export type BuildInfo = { version: string; commit: string; dirty: boolean; branch: string; builtAt: string; profile: string };
+export type SettingsOverview = { build: BuildInfo; version: string; libraryPath: string; dataDir: string; items: number; dbBytes: number; backups: BackupInfo[]; tools: ToolStatus[] };
 export const settingsOverview = () => invoke<SettingsOverview>('settings_overview');
 export const backupNow = () => invoke<BackupInfo>('backup_now');
 export const setLibrary = (path: string) => invoke<void>('set_library', { path });
