@@ -86,6 +86,7 @@ pub fn run() {
             commands::device_set_roots,
             commands::device_set_since,
             commands::wa_backup_path,
+            commands::device_fetch_wa_db,
             commands::device_sync,
             commands::takeout_status,
             commands::takeout_set_inbox,

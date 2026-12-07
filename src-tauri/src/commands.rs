@@ -360,22 +360,40 @@ pub fn device_set_roots(id: i64, roots: Vec<devices::Root>, state: State<AppStat
     devices::set_roots(&state.reader.lock().unwrap(), id, roots).map_err(err)
 }
 
-#[tauri::command]
-pub fn device_sync(id: i64, full: Option<bool>, app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
-    let serial = devices::serial_of(&state.reader.lock().unwrap(), id).map_err(err)?;
-    // adb when debugging is allowed, otherwise the phone's plain file-transfer (MTP) mode.
-    let serial_for_job = serial.clone();
-    let mut via = "adb";
-    let phone: Box<dyn devices::DeviceConnector + Send> = match adb_for(&serial) {
-        Ok(adb) => Box::new(adb),
+/// adb when debugging is allowed, otherwise the phone's plain file-transfer (MTP) mode.
+fn connector_for(serial: &str) -> CmdResult<(Box<dyn devices::DeviceConnector + Send>, &'static str)> {
+    match adb_for(serial) {
+        Ok(adb) => Ok((Box::new(adb), "adb")),
         Err(e) => {
             if !devices::mtp_devices().iter().any(|d| d.serial == serial) {
                 return Err(e);
             }
-            via = "mtp";
-            Box::new(devices::MtpPhone::open(&serial).map_err(err)?)
+            Ok((Box::new(devices::MtpPhone::open(serial).map_err(err)?), "mtp"))
         }
-    };
+    }
+}
+
+/// Copy just the WhatsApp database from the phone (no photos), for matching chats without a full sync.
+#[tauri::command]
+pub async fn device_fetch_wa_db(id: i64, state: State<'_, AppState>) -> CmdResult<Option<devices::WaDbReport>> {
+    if state.running.lock().unwrap().is_some() {
+        return Err("Wait for the running job to finish first.".into());
+    }
+    let serial = devices::serial_of(&state.reader.lock().unwrap(), id).map_err(err)?;
+    let library = state.library.lock().unwrap().clone();
+    tauri::async_runtime::spawn_blocking(move || -> CmdResult<Option<devices::WaDbReport>> {
+        let (phone, _) = connector_for(&serial)?;
+        devices::fetch_wa_database(phone.as_ref(), &library, id).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub fn device_sync(id: i64, full: Option<bool>, app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
+    let serial = devices::serial_of(&state.reader.lock().unwrap(), id).map_err(err)?;
+    let serial_for_job = serial.clone();
+    let (phone, via) = connector_for(&serial)?;
     let work: Work = Box::new(move |conn, library, cancel, progress| {
         let s = devices::sync(conn, library, id, phone.as_ref(), full.unwrap_or(false), cancel, &mut |p| progress(p.done, p.total))?;
         let cancelled = s.import.cancelled;

@@ -132,6 +132,7 @@ export const deviceRename = (id: number, name: string) => invoke<void>('device_r
 export const deviceSetRoots = (id: number, roots: DeviceRoot[]) => invoke<void>('device_set_roots', { id, roots });
 export const deviceSync = (id: number, full = false) => invoke<number>('device_sync', { id, full });
 export const deviceSetSince = (id: number, since: number | null) => invoke<void>('device_set_since', { id, since });
+export const deviceFetchWaDb = (id: number) => invoke<WaDbReport | null>('device_fetch_wa_db', { id });
 export const waBackupPath = (id: number) => invoke<WaDbReport | null>('wa_backup_path', { id });
 export const onDevicesChanged = (cb: () => void): Promise<UnlistenFn> => listen('devices-changed', () => cb());
 export const takeoutStatus = () => invoke<TakeoutStatus>('takeout_status');

@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { devices } from '#lib/devices.svelte';
   import { chats } from '#lib/chats';
-  import { inTauri, pickDatabase, pickContacts, waBackupPath, type KeyCheck, type ResolveSummary } from '#lib/api';
+  import { inTauri, pickDatabase, pickContacts, waBackupPath, deviceFetchWaDb, type KeyCheck, type ResolveSummary } from '#lib/api';
 
   let { oncancel, ondone }: { oncancel: () => void; ondone: () => void } = $props();
   // null = not tied to a phone (a backup file copied over by hand).
@@ -36,6 +36,20 @@
   // Each phone remembers its own reference.
   $effect(() => { const id = sourceId; void chats.keyGet(id).then((k) => { if (id === sourceId) { reference = savedRef = k.reference ?? ''; remember = savedRemember = k.remember; stored = k.stored; test = null; } }); });
 
+  const chosen = $derived(phones.find((d) => d.sourceId === sourceId));
+  const plugged = $derived(chosen?.state === 'ready');
+  let fetching = $state(false);
+  async function fetchFromPhone() {
+    if (sourceId === null) return;
+    fetching = true; err = '';
+    try {
+      const r = await deviceFetchWaDb(sourceId);
+      if (r) { backup = r.localPath; pulledFrom = sourceId; }
+      else err = 'No WhatsApp backup was found on the phone. In WhatsApp: Settings → Chats → Chat backup → Back up.';
+    } catch (e) { err = String(e instanceof Error ? e.message : e); }
+    fetching = false;
+  }
+  const why = $derived(!backup ? 'Choose a backup file, or copy it from the phone.' : !plainDb && !reference.trim() ? 'Enter where the key is in 1Password.' : '');
   async function chooseBackup() { const p = await pickDatabase(); if (p) { backup = p; pulledFrom = null; } }
   async function chooseContacts() { const p = await pickContacts(); if (p) contacts = p; }
   async function runTest() {
@@ -81,6 +95,12 @@
       <label class="t12 dim lbl" for="rc-db">Backup file</label>
       <div class="fx ai g8"><span id="rc-db" class="grow path">{backup ? base(backup) : 'None chosen'}{#if pulledFrom !== null} <span class="faint">· copied from the phone</span>{/if}</span><button class="btn sm" onclick={chooseBackup}>Choose…</button></div>
       <div class="faint t12">msgstore.db.crypt15, or an already decrypted .db</div>
+      {#if !backup && sourceId !== null}
+        <div class="fx ai g8" style="margin-top:6px">
+          <button class="btn sm" disabled={!plugged || fetching} onclick={fetchFromPhone}>{fetching ? 'Copying…' : 'Copy from the phone'}</button>
+          <span class="faint t12">{plugged ? 'Takes the newest WhatsApp backup from the phone.' : 'Plug the phone in to copy it, or choose a file.'}</span>
+        </div>
+      {/if}
 
       {#if !plainDb}
         <label class="t12 dim lbl" for="rc-ref">Backup key in 1Password</label>
@@ -100,7 +120,7 @@
       <div class="fx ai g8"><span id="rc-vcf" class="grow path">{contacts ? base(contacts) : 'None — chats are named by phone number'}</span><button class="btn sm" onclick={chooseContacts}>Choose .vcf…</button></div>
 
       {#if err}<p style="color:var(--danger);margin-top:12px" role="alert">{err}</p>{/if}
-      <div class="acts"><button class="btn" disabled={busy} onclick={oncancel}>Cancel</button><button class="btn pri" disabled={busy || !backup || (!plainDb && !reference.trim())} onclick={run}>{busy ? 'Matching…' : 'Match chats'}</button></div>
+      <div class="acts">{#if why}<span class="faint t12" style="margin-right:auto;align-self:center">{why}</span>{/if}<button class="btn" disabled={busy} onclick={oncancel}>Cancel</button><button class="btn pri" disabled={busy || !backup || (!plainDb && !reference.trim())} onclick={run}>{busy ? 'Matching…' : 'Match chats'}</button></div>
     {/if}
   </div>
 </div>
