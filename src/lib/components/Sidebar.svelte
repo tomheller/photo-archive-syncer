@@ -4,6 +4,7 @@
   import { ui } from '#lib/ui.svelte';
   import { dups } from '#lib/dups.svelte';
   import { devices } from '#lib/devices.svelte';
+  import { library } from '#lib/library.svelte';
 
   type Item = { href: string; label: string; icon: IconName; badge?: string };
   const top: Item[] = [
@@ -19,10 +20,15 @@
     { href: '/settings', label: 'Settings', icon: 'sliders' }
   ];
   const phones = $derived(devices.view.devices.filter((d) => d.registered || d.state !== 'disconnected'));
-  const stateText = (s: string) => (s === 'ready' ? 'Connected' : s === 'unauthorized' ? 'Allow on phone' : s === 'disconnected' ? 'Not connected' : 'Not responding');
+  const stateText = (s: string, t?: string | null) => (s === 'ready' ? (t === 'mtp' ? 'File transfer' : 'Connected') : s === 'unauthorized' ? 'Allow on phone' : s === 'disconnected' ? 'Not connected' : 'Not responding');
   const dotClass = (s: string) => (s === 'ready' ? 'ok' : s === 'disconnected' ? '' : 'warn');
   const active = (href: string) => (href === '/' ? page.url.pathname === '/' : page.url.pathname.startsWith(href));
   const c = $derived(ui.sidebarCollapsed);
+  const lastSync = $derived(Math.max(0, ...devices.view.devices.map((d) => d.lastSyncAt ?? 0)) || null);
+  function ago(t: number) {
+    const m = Math.round((Date.now() / 1000 - t) / 60);
+    return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`;
+  }
 </script>
 
 {#snippet nav(it: Item)}
@@ -46,12 +52,12 @@
   </a>
   {#if !c}
     {#each phones as p (p.serial)}
-      <a class="nav sub" href="/devices" title={p.name}><i class="dot {dotClass(p.state)}"></i><span>{p.name}</span><span class="t11 dim" style="margin-left:auto">{stateText(p.state)}</span></a>
+      <a class="nav sub" href="/devices" title={p.name}><i class="dot {dotClass(p.state)}"></i><span>{p.name}</span><span class="t11 dim" style="margin-left:auto">{stateText(p.state, p.transport)}</span></a>
     {/each}
   {/if}
   <div class="sep"></div>
   {#each bottom as it (it.href)}{@render nav(it)}{/each}
   {#if !c}
-    <div class="foot"><div>48,213 items · 212 GB</div><div>Last synced 2 hours ago</div></div>
+    <div class="foot"><div>{library.total.toLocaleString('en')} {library.total === 1 ? 'item' : 'items'}</div>{#if lastSync}<div>Last synced {ago(lastSync)}</div>{/if}</div>
   {/if}
 </nav>

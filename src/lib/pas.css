@@ -108,6 +108,10 @@
 .tile .tl{left:5px;width:18px;height:18px;border-radius:5px;border:1.5px solid rgba(255,255,255,.9);background:rgba(0,0,0,.28)}
 .tile .tr{right:5px;width:24px;height:24px;border-radius:999px;background:rgba(10,10,10,.62);color:#fff;display:grid;place-items:center}
 .tile:hover .tl,.tile:hover .tr,.tile.hov .tl,.tile.hov .tr{opacity:1}
+.tile .ph{transition:filter var(--ease-hover),transform var(--ease-hover)}
+.tile:hover .ph{filter:brightness(1.08)}
+.tile:not(.sk):hover::after{content:"";position:absolute;inset:0;box-shadow:inset 0 0 0 2px var(--text-dim);z-index:2;pointer-events:none}
+.tile.sel:hover::after{box-shadow:inset 0 0 0 2px var(--accent)}
 .tile.sel .ph{filter:brightness(.75)}
 .tile.sel::after{content:"";position:absolute;inset:0;box-shadow:inset 0 0 0 2px var(--accent);z-index:3;pointer-events:none}
 .tile .chk{position:absolute;left:5px;top:5px;width:18px;height:18px;border-radius:5px;background:var(--accent);color:var(--accent-contrast);display:grid;place-items:center;z-index:4}
@@ -120,7 +124,11 @@
 .tile .play .i{width:14px;height:14px;fill:currentColor;margin-left:2px}
 
 /* scrubber */
-.scrub{position:absolute;right:0;top:0;bottom:0;width:48px;z-index:5}
+.scrub{position:absolute;right:0;top:0;bottom:0;width:48px;z-index:5;user-select:none;-webkit-user-select:none;touch-action:none;cursor:pointer}
+.scrub:hover .rail{background:var(--text-faint)}
+.scrub .th{transition:transform var(--ease-hover),box-shadow var(--ease-hover)}
+.scrub:hover .th{box-shadow:0 0 0 3px var(--accent-soft)}
+.scrub:active .th{transform:scaleX(1.25)}
 .scrub .rail{position:absolute;top:14px;bottom:14px;right:12px;width:2px;background:var(--border);border-radius:2px}
 .scrub .tk{position:absolute;right:20px;font-size:10px;line-height:1;color:var(--text-faint);transform:translateY(-50%);white-space:nowrap}
 .scrub .th{position:absolute;right:9px;width:8px;height:32px;border-radius:4px;background:var(--accent)}

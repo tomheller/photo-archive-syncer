@@ -127,9 +127,10 @@
   .dupbar .go { color: var(--accent); font-weight: 600; }
   .dupbar:hover .go { text-decoration: underline; }
   .viewer.hide .dupbar { opacity: 0; pointer-events: none; }
-  .stage { flex: 1; min-height: 0; display: grid; place-items: center; position: relative; transition: margin-right var(--ease-panel, 200ms); }
+  .stage { flex: 1; min-height: 0; min-width: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; overflow: hidden; position: relative; transition: margin-right var(--ease-panel, 200ms); }
   .stage.withinfo { margin-right: 320px; }
-  .stage img, .stage video, .mockimg { max-width: 100%; max-height: 100%; object-fit: contain; }
+  .stage img, .stage video { width: 100%; height: 100%; object-fit: contain; min-width: 0; min-height: 0; }
+  .mockimg { max-width: 100%; max-height: 100%; }
   .mockimg { width: min(80%, 120vh); aspect-ratio: 4/3; border-radius: 2px; }
   .nav { position: absolute; top: 50%; transform: translateY(-50%); width: 44px; height: 64px; display: grid; place-items: center; color: #fff; background: none; border: 0; cursor: pointer; z-index: 2; transition: opacity var(--ease-panel, 200ms); border-radius: 6px; }
   .nav:hover:not(:disabled) { background: rgba(255,255,255,.08); }

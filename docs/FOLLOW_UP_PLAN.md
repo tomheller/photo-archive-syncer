@@ -90,3 +90,9 @@ Cancel used to be noticed only between batches of 64 files (about 30 s in a debu
 - At the end of a sync that includes a WhatsApp folder, the newest `msgstore*.crypt12/14/15` from `Android/media/com.whatsapp/WhatsApp/Databases` (or the legacy `/sdcard/WhatsApp/Databases`) is pulled to `<library>/whatsapp/<source_id>/` (skipped when name, size and mtime are unchanged). Failure here never fails the sync.
 - "Match chats from a WhatsApp backup" pre-fills that copy for the chosen phone (`wa_backup_path`).
 - Left out: resolving chats automatically after a sync (it would need the key; `op` must never be called unprompted). Only possible when the key is stored/cached; not wired.
+
+## 8. MTP fallback, sticker packs, grid polish (done)
+
+- A phone without USB debugging is found through GVfs (`gio mount -li`), mounted on demand and read as a folder (`MtpPhone`). Same `DeviceConnector` trait, same `/sdcard/...` paths, so adb and MTP syncs stat-skip each other's files. adb wins when both work. Unverified against a real phone (it was unplugged when this was written): check mount, listing speed and the WhatsApp database pull. Limits: SD cards not reachable, no live `since` speed-up (listing is a directory walk), phone must stay unlocked. No contacts (.vcf) over MTP.
+- WhatsApp's `WhatsApp Backup Excluded Stickers` folder holds zip files named `.webp`; it is no longer synced.
+- Viewer image no longer overflows its stage, scrubber no longer selects text while dragging, tiles have a hover ring, sidebar footer shows the real item count and last sync.

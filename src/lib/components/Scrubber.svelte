@@ -51,6 +51,8 @@
     if (dragging) onseek(yFromPointer(e.clientY));
   }
   function down(e: PointerEvent) {
+    e.preventDefault(); // no text selection while dragging
+    getSelection()?.removeAllRanges();
     dragging = true;
     el.setPointerCapture(e.pointerId);
     onseek(yFromPointer(e.clientY));

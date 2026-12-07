@@ -45,7 +45,7 @@ fn root(id: &str, label: &str, path: &str, enabled: bool) -> Root {
 /// A Pixel keeps its camera photos in Google Photos (they arrive through Takeout), so only WhatsApp is on by default.
 /// Other phones, a Galaxy for instance, also get the camera folder and the SD card's DCIM and Pictures.
 pub fn default_profile(manufacturer: &str, sd_volumes: &[String]) -> Profile {
-    let google = manufacturer.eq_ignore_ascii_case("google");
+    let google = manufacturer.to_ascii_lowercase().starts_with("google");
     let mut roots = vec![
         root("whatsapp", "WhatsApp", WA_MODERN, true),
         root("whatsapp-legacy", "WhatsApp (older location)", WA_LEGACY, true),
@@ -74,6 +74,8 @@ pub struct Found {
     /// "device" (ready), "unauthorized" (waiting for the phone's allow prompt), "offline", …
     pub state: String,
     pub model: Option<String>,
+    /// "adb" (USB debugging) or "mtp" (plain file transfer).
+    pub transport: String,
 }
 
 pub fn parse_devices(out: &str) -> Vec<Found> {
@@ -84,7 +86,7 @@ pub fn parse_devices(out: &str) -> Vec<Found> {
             let mut it = l.split_whitespace();
             let (serial, state) = (it.next()?, it.next()?);
             let model = it.find_map(|t| t.strip_prefix("model:")).map(|m| m.replace('_', " "));
-            Some(Found { serial: serial.into(), state: state.into(), model })
+            Some(Found { serial: serial.into(), state: state.into(), model, transport: "adb".into() })
         })
         .collect()
 }
@@ -97,6 +99,10 @@ pub fn parse_stat_lines(out: &str, root: &str) -> Vec<RemoteFile> {
             let (size, mtime, path) = (it.next()?.parse::<u64>().ok()?, it.next()?.parse::<i64>().ok()?, it.next()?.trim_end());
             let rel = path.strip_prefix(root)?;
             if rel.split('/').any(|c| c.starts_with('.')) {
+                return None;
+            }
+            // WhatsApp keeps sticker-pack archives here; they are named .webp but are zip files, not pictures.
+            if rel.split('/').any(|c| c == "WhatsApp Backup Excluded Stickers") {
                 return None;
             }
             Some(RemoteFile { path: path.to_string(), size, mtime, sidecar: None })
@@ -119,6 +125,109 @@ pub fn find_adb() -> Option<PathBuf> {
 pub fn adb_devices(bin: &Path) -> Result<Vec<Found>> {
     let out = Command::new(bin).args(["devices", "-l"]).output().context("could not run adb")?;
     Ok(parse_devices(&String::from_utf8_lossy(&out.stdout)))
+}
+
+// ---------- MTP (plain "file transfer" over USB, no developer options) ----------
+
+/// Phones the desktop can reach over MTP, as the GNOME/GVfs layer sees them. Empty when `gio` is missing.
+pub fn mtp_devices() -> Vec<Found> {
+    let Ok(out) = Command::new("gio").args(["mount", "-li"]).output() else { return vec![] };
+    parse_mtp_uris(&String::from_utf8_lossy(&out.stdout))
+}
+
+pub fn parse_mtp_uris(out: &str) -> Vec<Found> {
+    let mut uris: Vec<String> = vec![];
+    for tok in out.split_whitespace() {
+        if let Some(i) = tok.find("mtp://") {
+            let host = tok[i + 6..].trim_end_matches(|c| c == '/' || c == '\'').trim_end_matches('\'');
+            let host = host.split('/').next().unwrap_or("");
+            if !host.is_empty() && !uris.iter().any(|u| u == host) {
+                uris.push(host.to_string());
+            }
+        }
+    }
+    uris.into_iter()
+        .map(|host| {
+            // "Google_Pixel_8_0A00TESTPIXEL8" → serial is the last part, the rest is the model.
+            let (model, serial) = host.rsplit_once('_').map(|(m, s)| (m.replace('_', " "), s.to_string())).unwrap_or((host.replace('_', " "), host.clone()));
+            Found { serial, state: "device".into(), model: Some(model), transport: "mtp".into() }
+        })
+        .collect()
+}
+
+/// adb wins when a phone is reachable both ways (it is faster and has exact timestamps).
+pub fn merge_found(mut adb: Vec<Found>, mtp: Vec<Found>) -> Vec<Found> {
+    for m in mtp {
+        if !adb.iter().any(|a| a.serial == m.serial && a.state == "device") {
+            adb.retain(|a| a.serial != m.serial);
+            adb.push(m);
+        }
+    }
+    adb
+}
+
+/// A phone mounted through GVfs: its storage appears as an ordinary folder.
+pub struct MtpPhone {
+    storage: PathBuf,
+}
+
+impl MtpPhone {
+    pub fn open(serial: &str) -> Result<Self> {
+        let host = mtp_devices().into_iter().find(|f| f.serial == serial).map(|f| format!("{}_{}", f.model.unwrap_or_default().replace(' ', "_"), f.serial)).ok_or_else(|| anyhow!("The phone is not connected."))?;
+        let _ = Command::new("gio").args(["mount", &format!("mtp://{host}/")]).output(); // "already mounted" is fine
+        let mut candidates = vec![];
+        if let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR") {
+            candidates.push(PathBuf::from(rt).join("gvfs").join(format!("mtp:host={host}")));
+        }
+        if let Some(h) = std::env::var_os("HOME") {
+            candidates.push(PathBuf::from(h).join(".gvfs").join(format!("mtp:host={host}")));
+        }
+        for _ in 0..40 {
+            for c in &candidates {
+                if let Some(s) = Self::storage_in(c) {
+                    return Ok(Self { storage: s });
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        bail!("Could not open the phone's files. Unlock it, pull down the notification shade and choose “File transfer” for USB, then try again.")
+    }
+
+    /// The phone's main storage ("Internal storage", localized). An SD card also has a DCIM folder, so of the storages that
+    /// look like a phone's, the fullest one (Android, Pictures, Download, …) is the internal one.
+    fn storage_in(mount: &Path) -> Option<PathBuf> {
+        std::fs::read_dir(mount)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir() && (p.join("DCIM").is_dir() || p.join("Android").is_dir()))
+            .max_by_key(|p| (p.join("Android").is_dir(), std::fs::read_dir(p).map(|d| d.flatten().count()).unwrap_or(0)))
+    }
+
+    /// "/sdcard/DCIM" → "<storage>/DCIM". SD cards ("/storage/XXXX-XXXX/…") are not reachable this way.
+    fn local(&self, remote: &str) -> Option<PathBuf> {
+        let rel = remote.strip_prefix("/sdcard/").or_else(|| remote.strip_prefix("/sdcard").filter(|r| r.is_empty()))?;
+        Some(self.storage.join(rel))
+    }
+}
+
+impl DeviceConnector for MtpPhone {
+    fn list_files(&self, root: &str) -> Result<Option<Vec<RemoteFile>>> {
+        let Some(dir) = self.local(root).filter(|d| d.is_dir()) else { return Ok(None) };
+        let mut out = vec![];
+        for e in walkdir::WalkDir::new(&dir).into_iter().filter_map(|e| e.ok()).filter(|e| e.file_type().is_file()) {
+            let Ok(md) = e.metadata() else { continue };
+            let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
+            let rel = e.path().strip_prefix(&self.storage)?.to_string_lossy().into_owned();
+            out.extend(parse_stat_lines(&format!("{} {} /sdcard/{}", md.len(), mtime, rel), root.trim_end_matches('/')));
+        }
+        Ok(Some(out))
+    }
+    fn pull(&self, remote: &str, dest: &Path) -> Result<()> {
+        let src = self.local(remote).ok_or_else(|| anyhow!("not on the phone's main storage: {remote}"))?;
+        std::fs::copy(&src, dest).with_context(|| format!("could not copy {remote}"))?;
+        Ok(())
+    }
 }
 
 pub struct Adb {
@@ -177,6 +286,8 @@ impl DeviceConnector for Adb {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceInfo {
+    /// How the phone is connected right now: "adb", "mtp" or None.
+    pub transport: Option<String>,
     /// The user's "only newer than" date for this phone, and the newest WhatsApp file already in the library (a sensible suggestion).
     pub since: Option<i64>,
     pub suggested_since: Option<i64>,
@@ -209,18 +320,20 @@ pub fn list(conn: &Connection, found: &[Found]) -> Result<Vec<DeviceInfo>> {
         let (id, name, serial, model, last, cfg, items, owner) = row?;
         let cfg_since = cfg.clone();
         let serial = serial.unwrap_or_default();
-        let state = found.iter().find(|f| f.serial == serial).map(|f| if f.state == "device" { "ready".to_string() } else { f.state.clone() }).unwrap_or_else(|| "disconnected".into());
+        let here = found.iter().find(|f| f.serial == serial);
+        let transport = here.map(|f| f.transport.clone());
+        let state = here.map(|f| if f.state == "device" { "ready".to_string() } else { f.state.clone() }).unwrap_or_else(|| "disconnected".into());
         let roots = cfg.and_then(|c| serde_json::from_str::<Profile>(&c).ok()).map(|p| p.roots).unwrap_or_default();
         let since = cfg_since.and_then(|c| serde_json::from_str::<Profile>(&c).ok()).and_then(|p| p.since);
         let suggested_since: Option<i64> = conn.query_row("SELECT max(source_mtime) FROM occurrences WHERE wa = 1", [], |r| r.get(0)).ok().flatten();
-        out.push(DeviceInfo { since, suggested_since, source_id: Some(id), serial, model, name, owner, state, registered: true, last_sync_at: last, items, roots });
+        out.push(DeviceInfo { transport, since, suggested_since, source_id: Some(id), serial, model, name, owner, state, registered: true, last_sync_at: last, items, roots });
     }
     for f in found {
         if out.iter().any(|d| d.serial == f.serial) {
             continue;
         }
         let state = if f.state == "device" { "ready".to_string() } else { f.state.clone() };
-        out.push(DeviceInfo { since: None, suggested_since: None, source_id: None, serial: f.serial.clone(), model: f.model.clone(), name: f.model.clone().unwrap_or_else(|| f.serial.clone()), owner: None, state, registered: false, last_sync_at: None, items: 0, roots: vec![] });
+        out.push(DeviceInfo { transport: Some(f.transport.clone()), since: None, suggested_since: None, source_id: None, serial: f.serial.clone(), model: f.model.clone(), name: f.model.clone().unwrap_or_else(|| f.serial.clone()), owner: None, state, registered: false, last_sync_at: None, items: 0, roots: vec![] });
     }
     Ok(out)
 }
@@ -503,8 +616,45 @@ mod tests {
         let f = parse_stat_lines(stat, "/sdcard/DCIM");
         assert_eq!(f.len(), 1, "hidden and foreign paths are dropped");
         assert_eq!((f[0].path.as_str(), f[0].size, f[0].mtime), ("/sdcard/DCIM/Camera/a b.jpg", 1200, 1_700_000_000), "spaces survive");
+        let wa = "5 1 /sdcard/WhatsApp/Media/WhatsApp Images/a.jpg\n9 1 /sdcard/WhatsApp/Media/WhatsApp Backup Excluded Stickers/x=.webp";
+        assert_eq!(parse_stat_lines(wa, "/sdcard/WhatsApp/Media").len(), 1, "sticker-pack zips are not pictures");
         assert_eq!(parse_sd_volumes("emulated\nABCD-1234\nself\nnope-zzzz\n"), ["ABCD-1234"]);
         assert_eq!(sh_quote("it's"), "'it'\\''s'");
+    }
+
+    #[test]
+    fn mtp_phones_are_found_and_merged_with_adb() {
+        let gio = "Drive(0): Pixel 8\n  Volume(0): Pixel 8\n    activation_root=mtp://Google_Pixel_8_0A00TESTPIXEL8/\nMount(0): Pixel 8 -> mtp://Google_Pixel_8_0A00TESTPIXEL8/\n";
+        let m = parse_mtp_uris(gio);
+        assert_eq!(m.len(), 1);
+        assert_eq!((m[0].serial.as_str(), m[0].model.as_deref(), m[0].transport.as_str()), ("0A00TESTPIXEL8", Some("Google Pixel 8"), "mtp"));
+        assert!(parse_mtp_uris("Drive(0): Disk\n  activation_root=file:///media/x\n").is_empty());
+        let adb = vec![Found { serial: "0A00TESTPIXEL8".into(), state: "device".into(), model: None, transport: "adb".into() }];
+        assert_eq!(merge_found(adb.clone(), m.clone())[0].transport, "adb", "adb wins");
+        let unauth = vec![Found { state: "unauthorized".into(), ..adb[0].clone() }];
+        let merged = merge_found(unauth, m.clone());
+        assert_eq!((merged.len(), merged[0].transport.as_str()), (1, "mtp"), "file transfer is the fallback when debugging is not allowed");
+        assert_eq!(merge_found(vec![], m).len(), 1);
+    }
+
+    #[test]
+    fn an_mtp_folder_looks_like_a_phone() {
+        let (dev, lib) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        let storage = dev.path().join("Internal storage");
+        aged(&storage.join("DCIM/Camera/a.jpg"), 1, 1);
+        aged(&storage.join("DCIM/Camera/old.jpg"), 2, 300);
+        jpeg(&storage.join("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/IMG-1-WA0001.jpg"), 3);
+        fs::create_dir_all(dev.path().join("SD card/DCIM")).unwrap();
+        assert_eq!(MtpPhone::storage_in(dev.path()), Some(storage.clone()), "the storage that holds DCIM or Android is the main one");
+        let phone_fs = MtpPhone { storage };
+        assert!(phone_fs.list_files("/storage/ABCD-1234/DCIM").unwrap().is_none(), "SD cards are not reachable");
+        let mut conn = db::open_in_memory().unwrap();
+        let id = register(&conn, "P1", "Pixel", None, &default_profile("samsung", &[])).unwrap();
+        let s = sync(&mut conn, lib.path(), id, &phone_fs, false, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert_eq!(s.import.new_assets, 3);
+        // Same paths as adb would give, so a later adb sync stat-skips them.
+        let p: String = conn.query_row("SELECT source_path FROM occurrences WHERE source_path LIKE '%a.jpg'", [], |r| r.get(0)).unwrap();
+        assert_eq!(p, "/sdcard/DCIM/Camera/a.jpg");
     }
 
     #[test]
@@ -682,7 +832,7 @@ mod tests {
         assert!(set_roots(&conn, b, vec![root("x", "x", "relative/path", true)]).is_err());
         assert!(set_roots(&conn, b, vec![root("x", "x", "/sdcard/../etc", true)]).is_err());
         set_roots(&conn, b, vec![root("x", "Pictures", "/sdcard/Pictures", true)]).unwrap();
-        let found = [Found { serial: "G1".into(), state: "device".into(), model: Some("SM".into()) }, Found { serial: "NEW".into(), state: "unauthorized".into(), model: None }];
+        let found = [Found { serial: "G1".into(), state: "device".into(), model: Some("SM".into()), transport: "adb".into() }, Found { serial: "NEW".into(), state: "unauthorized".into(), model: None, transport: "adb".into() }];
         let l = list(&conn, &found).unwrap();
         let g = l.iter().find(|d| d.name == "Alex's Galaxy").unwrap();
         assert_eq!((g.state.as_str(), g.roots.len()), ("ready", 1));

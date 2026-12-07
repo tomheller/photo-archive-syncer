@@ -17,7 +17,7 @@
     return `Synced ${plural(Math.round(m / 1440), 'day')} ago`;
   }
   const status = (d: DeviceInfo) =>
-    d.state === 'ready' ? { dot: 'ok', text: 'Connected' }
+    d.state === 'ready' ? { dot: 'ok', text: d.transport === 'mtp' ? 'Connected (file transfer)' : 'Connected' }
     : d.state === 'unauthorized' ? { dot: 'warn', text: 'Waiting for you to allow this computer on the phone' }
     : d.state === 'disconnected' ? { dot: '', text: 'Not connected' }
     : { dot: 'warn', text: 'Not responding' };
@@ -67,7 +67,7 @@
     {#if devices.loaded && devices.view.devices.length === 0 && devices.view.adb !== null}
       <div class="page-in" style="max-width:520px;margin:10vh auto;text-align:center">
         <h2 class="h20">No phone connected</h2>
-        <p class="dim" style="margin:8px 0 14px">Plug in the phone with a USB cable. On the phone, turn on Developer options, then USB debugging, and tap Allow when it asks about this computer.</p>
+        <p class="dim" style="margin:8px 0 14px">Plug in the phone with a USB cable, unlock it and choose <b>File transfer</b> for USB. That is enough. With Developer options and USB debugging turned on, syncing is faster and also reaches the SD card.</p>
         <p class="dim t12">Your files are only read. Nothing on the phone is changed or deleted.</p>
       </div>
     {/if}
@@ -120,6 +120,10 @@
                 </button>
               {/each}
             </div>
+
+            {#if d.transport === 'mtp' && d.state === 'ready' && !p}
+              <p class="t12 dim" style="margin:0">Connected in file-transfer mode. Keep the phone unlocked while it copies. The SD card is not included; USB debugging would add it and make syncing faster.</p>
+            {/if}
 
             {#if p}
               <div class="fx col g8">

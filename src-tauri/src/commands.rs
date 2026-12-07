@@ -282,7 +282,7 @@ pub struct DevicesView {
 
 fn current_devices(conn: &Connection) -> Result<DevicesView, String> {
     let adb = devices::find_adb();
-    let found = adb.as_deref().and_then(|b| devices::adb_devices(b).ok()).unwrap_or_default();
+    let found = devices::merge_found(adb.as_deref().and_then(|b| devices::adb_devices(b).ok()).unwrap_or_default(), devices::mtp_devices());
     Ok(DevicesView { adb: adb.map(|p| p.to_string_lossy().into_owned()), devices: devices::list(conn, &found).map_err(err)? })
 }
 
@@ -296,13 +296,11 @@ pub fn watch_devices(app: AppHandle) {
     std::thread::spawn(move || {
         let mut last: Option<Vec<devices::Found>> = None;
         loop {
-            if let Some(bin) = devices::find_adb() {
-                if let Ok(now) = devices::adb_devices(&bin) {
-                    if last.as_ref() != Some(&now) {
-                        last = Some(now);
-                        let _ = app.emit("devices-changed", ());
-                    }
-                }
+            let adb = devices::find_adb().and_then(|bin| devices::adb_devices(&bin).ok()).unwrap_or_default();
+            let now = devices::merge_found(adb, devices::mtp_devices());
+            if last.as_ref() != Some(&now) {
+                last = Some(now);
+                let _ = app.emit("devices-changed", ());
             }
             std::thread::sleep(Duration::from_secs(2));
         }
@@ -322,9 +320,17 @@ fn adb_for(serial: &str) -> CmdResult<devices::Adb> {
 
 #[tauri::command]
 pub fn device_register(serial: String, name: String, state: State<AppState>) -> CmdResult<i64> {
-    let adb = adb_for(&serial)?;
-    let model = devices::adb_devices(&adb.bin).ok().and_then(|f| f.into_iter().find(|d| d.serial == serial)).and_then(|d| d.model);
-    let profile = devices::default_profile(&adb.manufacturer(), &adb.sd_volumes());
+    let (model, profile) = match adb_for(&serial) {
+        Ok(adb) => {
+            let model = devices::adb_devices(&adb.bin).ok().and_then(|f| f.into_iter().find(|d| d.serial == serial)).and_then(|d| d.model);
+            (model, devices::default_profile(&adb.manufacturer(), &adb.sd_volumes()))
+        }
+        // No USB debugging: a phone in "File transfer" mode can still be set up. Its name tells the maker; SD cards are not reachable.
+        Err(e) => match devices::mtp_devices().into_iter().find(|d| d.serial == serial) {
+            Some(d) => (d.model.clone(), devices::default_profile(d.model.as_deref().unwrap_or(""), &[])),
+            None => return Err(e),
+        },
+    };
     devices::register(&state.reader.lock().unwrap(), &serial, &name, model.as_deref(), &profile).map_err(err)
 }
 
@@ -357,9 +363,18 @@ pub fn device_set_roots(id: i64, roots: Vec<devices::Root>, state: State<AppStat
 #[tauri::command]
 pub fn device_sync(id: i64, full: Option<bool>, app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
     let serial = devices::serial_of(&state.reader.lock().unwrap(), id).map_err(err)?;
-    let adb = adb_for(&serial)?;
+    // adb when debugging is allowed, otherwise the phone's plain file-transfer (MTP) mode.
+    let phone: Box<dyn devices::DeviceConnector + Send> = match adb_for(&serial) {
+        Ok(adb) => Box::new(adb),
+        Err(e) => {
+            if !devices::mtp_devices().iter().any(|d| d.serial == serial) {
+                return Err(e);
+            }
+            Box::new(devices::MtpPhone::open(&serial).map_err(err)?)
+        }
+    };
     let work: Work = Box::new(move |conn, library, cancel, progress| {
-        let s = devices::sync(conn, library, id, &adb, full.unwrap_or(false), cancel, &mut |p| progress(p.done, p.total))?;
+        let s = devices::sync(conn, library, id, phone.as_ref(), full.unwrap_or(false), cancel, &mut |p| progress(p.done, p.total))?;
         let cancelled = s.import.cancelled;
         Ok((with_trips(conn, serde_json::to_value(&s)?, cancelled), cancelled))
     });
