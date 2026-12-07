@@ -7,12 +7,13 @@
   import { ui } from '#lib/ui.svelte';
   import { jobs } from '#lib/jobs.svelte';
   import { dups } from '#lib/dups.svelte';
+  import { dateReview } from '#lib/datereview.svelte';
   import { devices } from '#lib/devices.svelte';
   import { takeout } from '#lib/takeout.svelte';
   import { onMount } from 'svelte';
-  onMount(() => { void jobs.init(); void dups.load(); void devices.init(); void takeout.init(); });
+  onMount(() => { void jobs.init(); void dups.load(); void dateReview.load(); void devices.init(); void takeout.init(); });
   // a finished import or scan can change what is waiting for review
-  $effect(() => { if (jobs.revision) void dups.load(); });
+  $effect(() => { if (jobs.revision) { void dups.load(); void dateReview.load(); } });
   let { children } = $props();
 </script>
 

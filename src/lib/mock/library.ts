@@ -51,6 +51,7 @@ function matching(f: Filter): number[] {
       const hit = chatState.waDirs(i).some((w) => (!f.direction || w.direction === f.direction) && (f.phoneId === undefined || chatState.owners[f.phoneId] === w.owner));
       if (!hit) continue;
     }
+    if (f.personId !== undefined && (i + f.personId) % (f.personId + 2) !== 0) continue; // made-up: each mock person is in a different slice
     if (f.chatId !== undefined && chatState.chatOf(i) !== f.chatId) continue;
     if (f.unsorted && !(chatState.isWa(i) && chatState.chatOf(i) === null)) continue;
     if (f.kind && (f.kind === 'video') !== isVideo(i)) continue;

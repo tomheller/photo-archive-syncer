@@ -17,13 +17,15 @@
   import { fmtBytes, dateRange, tripDayLabel } from '#lib/format';
   import { trips } from '#lib/trips';
   import { chats } from '#lib/chats';
-  import { inTauri, type Filter, type TripDetail, type ChatCard } from '#lib/api';
+  import { people } from '#lib/people.svelte';
+  import { inTauri, type Filter, type TripDetail, type ChatCard, type PersonDetail } from '#lib/api';
 
   // One component serves Library, Favorites, Trash and a single Trip: they are the same grid under different filters (plan 6.2).
-  let { mode, tripId, chatId }: { mode: 'library' | 'favorites' | 'trash' | 'trip' | 'chat'; tripId?: number; chatId?: number } = $props();
+  let { mode, tripId, chatId, personId }: { mode: 'library' | 'favorites' | 'trash' | 'trip' | 'chat' | 'person'; tripId?: number; chatId?: number; personId?: number } = $props();
   const trashView = $derived(mode === 'trash');
   const tripView = $derived(mode === 'trip');
   const chatView = $derived(mode === 'chat');
+  const personView = $derived(mode === 'person');
   const unsortedView = $derived(chatView && chatId === undefined);
   // A trip is read by day, whatever the Library zoom is.
   const zoomLevel = $derived<Zoom>(tripView ? 'day' : ui.zoom);
@@ -44,6 +46,23 @@
   let viewerIndex = $state<number | null>(null);
   let filterOpen = $state(false);
   let confirm = $state<{ ids: number[] | null; count: number; bytes: number } | null>(null);
+
+  // ---- person state ----
+  let person = $state<PersonDetail | null>(null);
+  $effect(() => {
+    if (!personView || personId === undefined) return;
+    const id = personId;
+    untrack(() => void people.get(id).then((p) => (person = p), () => void goto('/people')));
+  });
+
+  let personRenaming = $state(false);
+  let personDraft = $state('');
+  async function savePersonName() {
+    if (!personRenaming) return;
+    personRenaming = false;
+    if (!person || personDraft.trim() === (person.name ?? '')) return;
+    try { await people.rename(person.id, personDraft); person = await people.get(person.id); } catch (e) { toasts.show(String(e)); }
+  }
 
   // ---- chat state ----
   let chat = $state<ChatCard | null>(null);
@@ -179,7 +198,9 @@
   }
 
   const filter = $derived<Filter>(
-    chatView
+    personView
+      ? { personId: personId ?? -1, kind: ui.filter.kind }
+      : chatView
       ? { chatId, unsorted: unsortedView || undefined, kind: ui.filter.kind, direction: ui.filter.direction, phoneId: ui.filter.phoneId }
       : tripView
       ? { tripId: trip?.id ?? -1, hideInferred: hideInferred || undefined, kind: ui.filter.kind }
@@ -195,7 +216,8 @@
           hideWhatsapp: ui.filter.hideWhatsapp || undefined,
           direction: ui.filter.direction,
           phoneId: ui.filter.phoneId,
-          sourceId: ui.filter.sourceId
+          sourceId: ui.filter.sourceId,
+          personId: ui.filter.personId
         }
   );
 
@@ -283,10 +305,11 @@
     if (viewerIndex !== null && viewerIndex >= library.total) viewerIndex = library.total ? library.total - 1 : null;
   }
 
-  const title = $derived(mode === 'favorites' ? 'Favorites' : mode === 'trash' ? 'Trash' : mode === 'trip' ? (trip?.name ?? 'Trip') : chatView ? (unsortedView ? 'Unsorted' : (chat?.name ?? 'Chat')) : 'Library');
+  const title = $derived(mode === 'favorites' ? 'Favorites' : mode === 'trash' ? 'Trash' : mode === 'trip' ? (trip?.name ?? 'Trip') : personView ? (person ? (person.name ?? 'Unnamed person') : 'Person') : chatView ? (unsortedView ? 'Unsorted' : (chat?.name ?? 'Chat')) : 'Library');
   const oneSelectedId = $derived(selected.size === 1 ? [...selected][0] : null);
   const emptyCopy = $derived(
-    chatView ? { h: unsortedView ? 'Nothing unsorted' : 'This chat is empty', p: unsortedView ? 'Every WhatsApp item is in a chat.' : 'Select WhatsApp items in the library and use Assign to chat.' }
+    personView ? { h: 'No photos of this person', p: 'Their faces were found only in items that are now in the Trash.' }
+    : chatView ? { h: unsortedView ? 'Nothing unsorted' : 'This chat is empty', p: unsortedView ? 'Every WhatsApp item is in a chat.' : 'Select WhatsApp items in the library and use Assign to chat.' }
     : tripView ? { h: hideInferred ? 'Nothing left once inferred items are hidden' : 'This trip is empty', p: hideInferred ? 'Turn off “Hide inferred” to see them.' : 'Items you remove from a trip stay in your library.' }
     : mode === 'trash' ? { h: 'Trash is empty', p: 'Items you move to Trash wait here for 30 days before they are removed.' }
     : mode === 'favorites' ? { h: 'No favorites yet', p: 'Press F on a photo, or click the heart on a tile, to keep it here.' }
@@ -334,6 +357,15 @@
         {:else}<h1 class="h15">{title}</h1>{/if}
         <span class="dim t12">{n(library.total)} {library.total === 1 ? 'item' : 'items'}</span>
       </div>
+    {:else if personView}
+      <a class="btn icon ghost" href="/people" aria-label="Back to people"><svg class="i" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg></a>
+      <div class="ttl"><a class="dim crumb" href="/people">People</a><span class="faint">/</span>
+        {#if personRenaming}
+          <!-- svelte-ignore a11y_autofocus -->
+          <input class="rn h15" bind:value={personDraft} aria-label="Name" autofocus onblur={savePersonName}
+            onkeydown={(e) => { if (e.key === 'Enter') void savePersonName(); else if (e.key === 'Escape') { personRenaming = false; } }} />
+        {:else}<h1 class="h15">{title}</h1>{/if}
+        <span class="dim t12">{n(library.total)} {library.total === 1 ? 'item' : 'items'}</span></div>
     {:else if tripView}
       <a class="btn icon ghost" href="/trips" aria-label="Back to trips"><svg class="i" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg></a>
       <div class="ttl"><a class="dim crumb" href="/trips">Trips</a><span class="faint">/</span><h1 class="h15">{title}</h1><span class="dim t12">{n(library.total)} {library.total === 1 ? 'item' : 'items'}</span></div>
@@ -357,6 +389,9 @@
         <button class="btn out-d" onclick={() => (confirmChat = true)}>Delete chat…</button>
       {/if}
       <button class="btn icon" class:on={filterOpen || !!ui.filter.direction || ui.filter.phoneId !== undefined || !!ui.filter.kind} data-filter-btn aria-label="Filter" aria-expanded={filterOpen} title="Filter" onclick={() => (filterOpen = !filterOpen)}><Icon name="filter" /></button>
+    {:else if personView}
+      {#if person}<button class="btn" onclick={() => { personDraft = person!.name ?? ''; personRenaming = true; }}>{person.name ? 'Rename' : 'Name…'}</button>{/if}
+      <a class="btn" href="/people/{personId}/faces"><Icon name="person" />Review faces</a>
     {:else if tripView}
       {#if trip && trip.inferred > 0}
         <button class="btn" class:on={hideInferred} aria-pressed={hideInferred} title="Items placed in this trip by their date, without a location of their own" onclick={() => (hideInferred = !hideInferred)}>

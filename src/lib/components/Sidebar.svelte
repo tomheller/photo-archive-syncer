@@ -3,8 +3,11 @@
   import Icon, { type IconName } from './Icon.svelte';
   import { ui } from '#lib/ui.svelte';
   import { dups } from '#lib/dups.svelte';
+  import { dateReview } from '#lib/datereview.svelte';
   import { devices } from '#lib/devices.svelte';
-  import { library } from '#lib/library.svelte';
+  import { jobs } from '#lib/jobs.svelte';
+  import { inTauri, getSections } from '#lib/api';
+  import { mockSections } from '#lib/mock/library';
 
   type Item = { href: string; label: string; icon: IconName; badge?: string };
   const top: Item[] = [
@@ -12,9 +15,11 @@
     { href: '/favorites', label: 'Favorites', icon: 'heart' },
     { href: '/trips', label: 'Trips', icon: 'map' },
     { href: '/chats', label: 'Chats', icon: 'chat' },
-    { href: '/duplicates', label: 'Duplicates', icon: 'copy' }
+    { href: '/duplicates', label: 'Duplicates', icon: 'copy' },
+    { href: '/people', label: 'People', icon: 'person' },
+    { href: '/dates', label: 'Review dates', icon: 'calendar' }
   ];
-  const badgeFor = (it: Item) => (it.href === '/duplicates' && dups.total > 0 ? dups.total.toLocaleString('en') : it.badge);
+  const badgeFor = (it: Item) => (it.href === '/duplicates' && dups.total > 0 ? dups.total.toLocaleString('en') : it.href === '/dates' && dateReview.total > 0 ? dateReview.total.toLocaleString('en') : it.badge);
   const bottom: Item[] = [
     { href: '/trash', label: 'Trash', icon: 'trash' },
     { href: '/settings', label: 'Settings', icon: 'sliders' }
@@ -23,6 +28,13 @@
   const stateText = (s: string, t?: string | null) => (s === 'ready' ? (t === 'mtp' ? 'File transfer' : 'Connected') : s === 'unauthorized' ? 'Allow on phone' : s === 'disconnected' ? 'Not connected' : 'Not responding');
   const dotClass = (s: string) => (s === 'ready' ? 'ok' : s === 'disconnected' ? '' : 'warn');
   const active = (href: string) => (href === '/' ? page.url.pathname === '/' : page.url.pathname.startsWith(href));
+  // Whole-library count for the footer. Not library.total: that follows whatever filter the current view applies, and is 0 off the Library page.
+  let itemCount = $state(0);
+  async function loadCount() {
+    const secs = inTauri ? await getSections('year', {}) : mockSections('year', {});
+    itemCount = secs.reduce((n, s) => n + s.photos + s.videos, 0);
+  }
+  $effect(() => { void jobs.revision; void loadCount(); });
   const c = $derived(ui.sidebarCollapsed);
   const lastSync = $derived(Math.max(0, ...devices.view.devices.map((d) => d.lastSyncAt ?? 0)) || null);
   function ago(t: number) {
@@ -58,6 +70,6 @@
   <div class="sep"></div>
   {#each bottom as it (it.href)}{@render nav(it)}{/each}
   {#if !c}
-    <div class="foot"><div>{library.total.toLocaleString('en')} {library.total === 1 ? 'item' : 'items'}</div>{#if lastSync}<div>Last synced {ago(lastSync)}</div>{/if}</div>
+    <div class="foot"><div>{itemCount.toLocaleString('en')} {itemCount === 1 ? 'item' : 'items'}</div>{#if lastSync}<div>Last synced {ago(lastSync)}</div>{/if}</div>
   {/if}
 </nav>

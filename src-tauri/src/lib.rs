@@ -3,8 +3,10 @@ mod chats;
 mod crypt15;
 mod commands;
 mod dates;
+mod datereview;
 mod db;
 mod dedupe;
+mod faces;
 mod devices;
 mod geo;
 mod ingest;
@@ -52,6 +54,16 @@ pub fn run() {
             commands::get_items,
             commands::get_item_detail,
             commands::set_favorite,
+            commands::dates_guessed,
+            commands::faces_scan,
+            commands::people_list,
+            commands::person_get,
+            commands::person_rename,
+            commands::person_set_hidden,
+            commands::people_merge,
+            commands::faces_split_off,
+            commands::people_regroup,
+            commands::dates_set,
             commands::set_trashed,
             commands::trash_stats,
             commands::delete_permanently,

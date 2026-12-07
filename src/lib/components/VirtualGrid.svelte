@@ -36,7 +36,7 @@
   const contentW = $derived(Math.max(100, cw - SIDE_L - SIDE_R));
   const layout = $derived(buildLayout(library.sections, contentW, cols, headerH));
 
-  const overscan = $derived(viewH * 0.75);
+  const overscan = $derived(viewH * 1.5);
   const runs = $derived(visibleRuns(layout, scrollTop - overscan, scrollTop + viewH + overscan));
   const visible = $derived.by(() => {
     const out: number[] = [];
@@ -46,6 +46,7 @@
 
   // Load the pages under the viewport.
   $effect(() => {
+    void library.tick; // a refresh leaves old pages in place; this refetches them
     if (runs.length) library.ensure(runs[0].from, runs[runs.length - 1].to);
   });
 

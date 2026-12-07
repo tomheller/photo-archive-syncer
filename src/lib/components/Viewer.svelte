@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import Icon from './Icon.svelte';
+  import FaceCrop from './FaceCrop.svelte';
   import { library } from '#lib/library.svelte';
   import { inTauri, mediaUrl, thumbUrl, getDetail, type Detail } from '#lib/api';
   import { fmtBytes, fmtDateTime, DATE_SOURCE, waLabel } from '#lib/format';
@@ -107,6 +108,14 @@
         <h4 class="up" style="margin:20px 0 8px">Trip</h4>
         <a class="t12 triplink" href="/trips/{detail.trip.id}" onclick={onclose}>{detail.trip.name}</a>
       {/if}
+      {#if detail?.people?.length}
+        <h4 class="up" style="margin:20px 0 8px">People</h4>
+        <div class="fx wrap g8">
+          {#each detail.people as p (p.face.id)}
+            <a class="pchip" href="/people/{p.id}" onclick={onclose} title={p.name ?? 'Not named yet'}><span class="pf"><FaceCrop face={p.face} size={256} round /></span><span class="t12">{p.name ?? 'Unnamed'}</span></a>
+          {/each}
+        </div>
+      {/if}
       {#if detail?.occurrences.length}
         <h4 class="up" style="margin:20px 0 8px">Seen in</h4>
         {#each detail.occurrences as o (o.sourcePath)}
@@ -141,6 +150,9 @@
   .kv { display: grid; grid-template-columns: 72px 1fr; gap: 10px 12px; font-size: 12px; margin: 12px 0 0; }
   .kv dt { color: #a3a29e; } .kv dd { margin: 0; }
   .fav { color: var(--favorite); }
+  .pchip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 3px; border-radius: 999px; background: var(--surface-2); color: inherit; text-decoration: none; }
+  .pchip:hover { background: var(--surface-3); }
+  .pf { width: 24px; flex: none; }
   .triplink { color: var(--accent); text-decoration: none; } .triplink:hover { text-decoration: underline; }
   .btn { height: 32px; min-width: 32px; padding: 0 8px; gap: 6px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; border: 1px solid transparent; background: none; color: inherit; cursor: pointer; }
   .btn:hover { background: rgba(255,255,255,.1); } .btn.on { background: var(--accent-soft); border-color: var(--accent); }

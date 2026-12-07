@@ -10,15 +10,17 @@
       <div class="fx jb ai"><span class="err-t">Import failed</span><button class="btn ghost sm" onclick={() => jobs.dismiss()}>Dismiss</button></div>
       <div class="dim t12">{jobs.error}</div>
     {:else if j?.state === 'running'}
-      <div class="fx jb ai"><span class="fx ai g8"><span class="spin"></span>{j.kind === 'dup_scan' ? 'Looking for duplicates' : j.kind === 'device_sync' ? 'Copying from phone' : j.kind === 'takeout_import' ? 'Importing Google Photos' : 'Importing'} {n(j.done)} of {n(j.total)}</span><button class="btn ghost sm" onclick={() => jobs.cancel()}>Cancel</button></div>
+      <div class="fx jb ai"><span class="fx ai g8"><span class="spin"></span>{j.kind === 'face_scan' ? 'Looking for faces' : j.kind === 'dup_scan' ? 'Looking for duplicates' : j.kind === 'device_sync' ? 'Copying from phone' : j.kind === 'takeout_import' ? 'Importing Google Photos' : 'Importing'} {n(j.done)} of {n(j.total)}</span><button class="btn ghost sm" onclick={() => jobs.cancel()}>Cancel</button></div>
       <div class="prog"><i style="width:{j.total ? (j.done / j.total) * 100 : 0}%"></i></div>
     {:else if j}
       {@const s = j.summary}
       <div class="fx jb ai">
-        <span class={j.state === 'failed' ? 'err-t' : 'b'}>{j.kind === 'dup_scan' ? (j.state === 'done' ? 'Duplicate check finished' : j.state === 'cancelled' ? 'Duplicate check stopped' : 'Duplicate check failed') : j.kind === 'takeout_import' ? (j.state === 'done' ? 'Google Photos import finished' : j.state === 'cancelled' ? 'Google Photos import stopped' : 'Google Photos import failed') : j.kind === 'device_sync' ? (j.state === 'done' ? 'Phone sync finished' : j.state === 'cancelled' ? 'Phone sync stopped' : 'Phone sync failed') : j.state === 'done' ? 'Import finished' : j.state === 'cancelled' ? 'Import stopped' : 'Import failed'}</span>
+        <span class={j.state === 'failed' ? 'err-t' : 'b'}>{j.kind === 'face_scan' ? (j.state === 'done' ? 'Face scan finished' : j.state === 'cancelled' ? 'Face scan stopped (progress is kept)' : 'Face scan failed') : j.kind === 'dup_scan' ? (j.state === 'done' ? 'Duplicate check finished' : j.state === 'cancelled' ? 'Duplicate check stopped' : 'Duplicate check failed') : j.kind === 'takeout_import' ? (j.state === 'done' ? 'Google Photos import finished' : j.state === 'cancelled' ? 'Google Photos import stopped' : 'Google Photos import failed') : j.kind === 'device_sync' ? (j.state === 'done' ? 'Phone sync finished' : j.state === 'cancelled' ? 'Phone sync stopped' : 'Phone sync failed') : j.state === 'done' ? 'Import finished' : j.state === 'cancelled' ? 'Import stopped' : 'Import failed'}</span>
         <button class="btn ghost sm" onclick={() => jobs.dismiss()}>Dismiss</button>
       </div>
-      {#if s && j.kind === 'dup_scan'}
+      {#if s && j.kind === 'face_scan'}
+        <div class="dim t12">{n(s.faces)} {s.faces === 1 ? 'face' : 'faces'} found in {n(s.scanned)} items · <a href="/people" class="acc">See people</a></div>
+      {:else if s && j.kind === 'dup_scan'}
         <div class="dim t12">{s.groups ? `${n(s.groups)} ${s.groups === 1 ? 'group' : 'groups'} to review` : 'No duplicates found'}{#if s.groups} · <a href="/duplicates" class="acc">Review</a>{/if}</div>
       {:else if s}
         <div class="dim t12">{n(s.newAssets)} new · {n(s.alreadyInLibrary)} already in library{#if s.skippedUnchanged} · {n(s.skippedUnchanged)} unchanged{/if}{#if s.failed} · {n(s.failed)} couldn't be read{/if}</div>

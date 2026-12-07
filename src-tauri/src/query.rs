@@ -23,6 +23,8 @@ pub struct Filter {
     pub trip_id: Option<i64>,
     /// With `trip_id`: leave out items attached by date alone (no GPS of their own).
     pub hide_inferred: bool,
+    /// Only items this person appears in (see `faces`).
+    pub person_id: Option<i64>,
     /// Only items seen in this chat.
     pub chat_id: Option<i64>,
     /// Only WhatsApp items with no chat yet.
@@ -68,6 +70,9 @@ impl Filter {
         if let Some(trip) = self.trip_id {
             let inferred = if self.hide_inferred { " AND ta.inferred = 0" } else { "" };
             sql.push_str(&format!(" AND EXISTS (SELECT 1 FROM trip_assets ta WHERE ta.asset_id = assets.id AND ta.trip_id = {trip}{inferred})"));
+        }
+        if let Some(person) = self.person_id {
+            sql.push_str(&format!(" AND EXISTS (SELECT 1 FROM faces pf WHERE pf.asset_id = assets.id AND pf.person_id = {person})"));
         }
         if let Some(chat) = self.chat_id {
             sql.push_str(&format!(" AND EXISTS (SELECT 1 FROM occurrences o WHERE o.asset_id = assets.id AND o.chat_id = {chat})"));
@@ -244,6 +249,16 @@ pub struct Detail {
     pub favorite: bool,
     pub occurrences: Vec<Occurrence>,
     pub trip: Option<TripRef>,
+    /// People recognised in this item.
+    pub people: Vec<PersonInPhoto>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonInPhoto {
+    pub id: i64,
+    pub name: Option<String>,
+    pub face: crate::faces::FaceRef,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -263,7 +278,7 @@ pub fn get_detail(conn: &Connection, id: i64) -> Result<Detail> {
                 id: r.get(0)?, kind: r.get(1)?, path: r.get(2)?, size_bytes: r.get(3)?, width: r.get(4)?, height: r.get(5)?,
                 duration_ms: r.get(6)?, taken_at_utc: r.get(7)?, utc_offset_min: r.get(8)?, taken_at_source: r.get(9)?,
                 lat: r.get(10)?, lon: r.get(11)?, camera_make: r.get(12)?, camera_model: r.get(13)?,
-                favorite: r.get::<_, i64>(14)? != 0, occurrences: vec![], trip: None,
+                favorite: r.get::<_, i64>(14)? != 0, occurrences: vec![], trip: None, people: vec![],
             })
         },
     )?;
@@ -275,6 +290,7 @@ pub fn get_detail(conn: &Connection, id: i64) -> Result<Detail> {
         .query_map([id], |r| Ok(Occurrence { source_kind: r.get(0)?, source_name: r.get(1)?, source_path: r.get(2)?, chat: r.get(3)?, whatsapp: r.get::<_, i64>(4)? != 0, direction: r.get(5)?, owner: r.get(6)? }))?
         .collect::<rusqlite::Result<_>>()?;
     d.trip = crate::geo::trip_of(conn, id)?.map(|(id, name)| TripRef { id, name });
+    d.people = crate::faces::people_in(conn, id)?;
     Ok(d)
 }
 

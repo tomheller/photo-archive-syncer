@@ -180,6 +180,72 @@ pub fn set_favorite(ids: Vec<i64>, favorite: bool, state: State<AppState>) -> Cm
 }
 
 #[tauri::command]
+pub fn dates_guessed(state: State<AppState>) -> CmdResult<crate::datereview::GuessedOverview> {
+    crate::datereview::list_guessed(&state.reader.lock().unwrap()).map_err(err)
+}
+
+/// `local` = new date and time (`YYYY-MM-DDTHH:MM`), or none to say the current date is right.
+#[tauri::command]
+pub fn dates_set(ids: Vec<i64>, local: Option<String>, state: State<AppState>) -> CmdResult<usize> {
+    crate::datereview::set_taken(&state.reader.lock().unwrap(), &ids, local.as_deref()).map_err(err)
+}
+
+// ---------- people ----------
+
+#[tauri::command]
+pub fn faces_scan(app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
+    start_job(
+        app,
+        &state,
+        "face_scan",
+        serde_json::json!({}),
+        false,
+        Box::new(|conn, library, cancel, progress| {
+            let s = crate::faces::scan(conn, library, cancel, progress)?;
+            Ok((serde_json::to_value(&s)?, s.cancelled))
+        }),
+    )
+}
+
+#[tauri::command]
+pub fn people_list(include_singles: Option<bool>, state: State<AppState>) -> CmdResult<crate::faces::PeopleOverview> {
+    crate::faces::list_people(&state.reader.lock().unwrap(), include_singles.unwrap_or(false)).map_err(err)
+}
+
+#[tauri::command]
+pub fn person_get(id: i64, state: State<AppState>) -> CmdResult<crate::faces::PersonDetail> {
+    crate::faces::get_person(&state.reader.lock().unwrap(), id).map_err(err)
+}
+
+#[tauri::command]
+pub fn person_rename(id: i64, name: String, state: State<AppState>) -> CmdResult<()> {
+    crate::faces::rename(&state.reader.lock().unwrap(), id, &name).map_err(err)
+}
+
+#[tauri::command]
+pub fn person_set_hidden(id: i64, hidden: bool, state: State<AppState>) -> CmdResult<()> {
+    crate::faces::set_hidden(&state.reader.lock().unwrap(), id, hidden).map_err(err)
+}
+
+#[tauri::command]
+pub fn people_merge(ids: Vec<i64>, into: i64, state: State<AppState>) -> CmdResult<()> {
+    crate::faces::merge(&mut state.reader.lock().unwrap(), &ids, into).map_err(err)
+}
+
+#[tauri::command]
+pub fn faces_split_off(face_ids: Vec<i64>, state: State<AppState>) -> CmdResult<i64> {
+    crate::faces::split_off(&mut state.reader.lock().unwrap(), &face_ids).map_err(err)
+}
+
+#[tauri::command]
+pub fn people_regroup(state: State<AppState>) -> CmdResult<()> {
+    if state.running.lock().unwrap().is_some() {
+        return Err("Wait for the running job to finish first.".into());
+    }
+    crate::faces::regroup(&mut state.reader.lock().unwrap()).map_err(err)
+}
+
+#[tauri::command]
 pub fn set_trashed(ids: Vec<i64>, trashed: bool, state: State<AppState>) -> CmdResult<usize> {
     query::set_trashed(&state.reader.lock().unwrap(), &ids, trashed).map_err(err)
 }

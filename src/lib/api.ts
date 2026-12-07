@@ -9,7 +9,7 @@ export type Granularity = 'year' | 'month' | 'day';
 export type Filter = {
   favoritesOnly?: boolean; kind?: 'photo' | 'video'; hasLocation?: boolean;
   trashed?: boolean; hideWhatsapp?: boolean; sourceId?: number; stackDuplicates?: boolean;
-  tripId?: number; hideInferred?: boolean; chatId?: number; unsorted?: boolean; direction?: 'sent' | 'received'; phoneId?: number;
+  tripId?: number; hideInferred?: boolean; personId?: number; chatId?: number; unsorted?: boolean; direction?: 'sent' | 'received'; phoneId?: number;
 };
 export type SourceInfo = { id: number; kind: string; name: string; owner: string | null; items: number };
 /** One WhatsApp copy of an item: who sent or received it (owner = whose phone). */
@@ -34,15 +34,17 @@ export type Detail = {
   lat: number | null; lon: number | null; cameraMake: string | null; cameraModel: string | null; favorite: boolean;
   occurrences: { sourceKind: string; sourceName: string; sourcePath: string; chat?: string | null; whatsapp?: boolean; direction?: 'sent' | 'received' | null; owner?: string | null }[];
   trip?: { id: number; name: string } | null;
+  people?: { id: number; name: string | null; face: FaceRef }[];
 };
 export type Summary = {
   discovered: number; skippedUnchanged: number; newAssets: number; alreadyInLibrary: number;
   thumbFailures: number; failed: number; errors: string[]; cancelled: boolean;
 };
+export type FaceScanSummary = { scanned: number; faces: number; people: number };
 export type ScanSummary = { hashed: number; groups: number; exact: number; very: number; similar: number; reclaimableBytes: number; cancelled: boolean };
 export type JobEvent = {
   id: number; kind: 'import_folder' | 'dup_scan' | 'device_sync' | 'takeout_import' | string; state: 'running' | 'done' | 'failed' | 'cancelled';
-  done: number; total: number; summary: (Summary & ScanSummary) | null; error: string | null;
+  done: number; total: number; summary: (Summary & ScanSummary & FaceScanSummary) | null; error: string | null;
 };
 
 export type TripCard = {
@@ -98,6 +100,27 @@ export const getItems = (offset: number, limit: number, filter: Filter = {}) =>
   invoke<Item[]>('get_items', { offset, limit, filter });
 export const getDetail = (id: number) => invoke<Detail>('get_item_detail', { id });
 export const setFavorite = (ids: number[], favorite: boolean) => invoke<number>('set_favorite', { ids, favorite });
+export type GuessedItem = {
+  id: number; kind: 'photo' | 'video'; hasThumb: boolean; name: string; takenAtUtc: number; utcOffsetMin: number;
+  source: 'mtime' | 'filename' | 'video_meta'; folder: string | null; bg?: string;
+};
+export type GuessedOverview = { items: GuessedItem[]; mtime: number; filename: number; videoMeta: number };
+export const datesGuessed = () => invoke<GuessedOverview>('dates_guessed');
+/** `local` = `YYYY-MM-DDTHH:MM` in this computer's zone; none = the date as it is is right. */
+export const datesSet = (ids: number[], local?: string) => invoke<number>('dates_set', { ids, local: local ?? null });
+
+export type FaceRef = { id: number; assetId: number; x: number; y: number; w: number; h: number; imgW: number; imgH: number };
+export type PersonCard = { id: number; name: string | null; faces: number; photos: number; cover: FaceRef | null };
+export type PeopleOverview = { people: PersonCard[]; pending: number; scanned: number; singles: number };
+export type PersonDetail = PersonCard & { shown: FaceRef[] };
+export const facesScan = () => invoke<number>('faces_scan');
+export const peopleList = (includeSingles = false) => invoke<PeopleOverview>('people_list', { includeSingles });
+export const personGet = (id: number) => invoke<PersonDetail>('person_get', { id });
+export const personRename = (id: number, name: string) => invoke<void>('person_rename', { id, name });
+export const personSetHidden = (id: number, hidden: boolean) => invoke<void>('person_set_hidden', { id, hidden });
+export const peopleMerge = (ids: number[], into: number) => invoke<void>('people_merge', { ids, into });
+export const facesSplitOff = (faceIds: number[]) => invoke<number>('faces_split_off', { faceIds });
+export const peopleRegroup = () => invoke<void>('people_regroup');
 export const setTrashed = (ids: number[], trashed: boolean) => invoke<number>('set_trashed', { ids, trashed });
 export const trashStats = (ids?: number[]) => invoke<TrashStats>('trash_stats', { ids: ids ?? null });
 export const deletePermanently = (ids: number[]) => invoke<TrashStats>('delete_permanently', { ids });

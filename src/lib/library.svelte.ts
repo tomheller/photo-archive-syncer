@@ -18,13 +18,15 @@ class LibrarySource {
   private pages = new Map<number, Item[]>();
   private inflight = new Set<number>();
   private gen = 0;
+  /** Pages shown from before a refresh: kept on screen until their replacement arrives, so tiles never flash back to placeholders. */
+  private stale = new Set<number>();
 
   async loadSections(g: Granularity) {
     const filter = this.filter;
     const secs = inTauri ? await getSections(g, filter) : mockSections(g, filter);
     if (filter !== this.filter) return; // the filter changed while this request was in flight
     const total = secs.reduce((n, s) => n + s.photos + s.videos, 0);
-    if (total !== this.total) this.invalidate();
+    if (total !== this.total) this.soften();
     this.sections = secs;
     this.total = total;
     this.granularity = g;
@@ -40,8 +42,17 @@ class LibrarySource {
     return true;
   }
 
+  /** Refetch everything, but keep showing the old pages meanwhile. */
+  soften() {
+    this.inflight.clear();
+    this.gen++;
+    this.stale = new Set(this.pages.keys());
+    this.tick++;
+  }
+
   invalidate() {
     this.pages.clear();
+    this.stale.clear();
     this.inflight.clear();
     this.gen++;
     this.tick++;
@@ -63,13 +74,14 @@ class LibrarySource {
   ensure(from: number, to: number) {
     const p0 = Math.max(0, Math.floor(from / PAGE) - 1), p1 = Math.min(Math.floor(Math.max(0, this.total - 1) / PAGE), Math.floor(to / PAGE) + 1);
     for (let p = p0; p <= p1; p++) {
-      if (this.pages.has(p) || this.inflight.has(p)) continue;
+      if ((this.pages.has(p) && !this.stale.has(p)) || this.inflight.has(p)) continue;
       this.inflight.add(p);
       const gen = this.gen;
       const done = (items: Item[]) => {
         if (gen !== this.gen) return;
         this.inflight.delete(p);
         this.pages.set(p, items);
+        this.stale.delete(p);
         this.evict(p0, p1);
         this.tick++;
       };
@@ -111,7 +123,7 @@ class LibrarySource {
   }
 
   async reload() {
-    this.invalidate();
+    this.soften();
     await this.loadSections(this.granularity);
   }
 }
