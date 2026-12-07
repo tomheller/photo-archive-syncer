@@ -364,6 +364,7 @@ pub fn device_set_roots(id: i64, roots: Vec<devices::Root>, state: State<AppStat
 pub fn device_sync(id: i64, full: Option<bool>, app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
     let serial = devices::serial_of(&state.reader.lock().unwrap(), id).map_err(err)?;
     // adb when debugging is allowed, otherwise the phone's plain file-transfer (MTP) mode.
+    let serial_for_job = serial.clone();
     let mut via = "adb";
     let phone: Box<dyn devices::DeviceConnector + Send> = match adb_for(&serial) {
         Ok(adb) => Box::new(adb),
@@ -379,7 +380,14 @@ pub fn device_sync(id: i64, full: Option<bool>, app: AppHandle, state: State<App
         let s = devices::sync(conn, library, id, phone.as_ref(), full.unwrap_or(false), cancel, &mut |p| progress(p.done, p.total))?;
         let cancelled = s.import.cancelled;
         let _ = db::set_setting(conn, &format!("transport.{id}"), via);
-        Ok((with_trips(conn, serde_json::to_value(&s)?, cancelled), cancelled))
+        let matched = s.whatsapp_db.as_ref().and_then(|r| auto_match_chats(conn, id, &serial_for_job, r));
+        let mut v = serde_json::to_value(&s)?;
+        match matched {
+            Some(Ok(m)) => v["whatsappMatch"] = serde_json::to_value(m)?,
+            Some(Err(e)) => v["whatsappMatchError"] = serde_json::Value::String(e),
+            None => {}
+        }
+        Ok((with_trips(conn, v, cancelled), cancelled))
     });
     start_job(app, &state, "device_sync", serde_json::json!({ "sourceId": id }), true, work)
 }
@@ -572,6 +580,51 @@ fn put_setting(conn: &Connection, key: &str, value: Option<&str>) -> rusqlite::R
     }
 }
 /// Store the key itself, only when the user asked for that. The database file is made readable by its owner alone.
+/// Decrypt a WhatsApp backup into a private temporary folder (deleted when the returned `TempDir` drops). The key comes from
+/// memory, from the copy stored in the library, or from 1Password, in that order. Also returns a key that was just fetched.
+fn decrypt_backup(reference: &str, stored: Option<String>, src: &std::path::Path, wait: Duration) -> CmdResult<(tempfile::TempDir, PathBuf, Option<zeroize::Zeroizing<String>>)> {
+    let (key, fresh) = match secrets::cached(reference).or_else(|| stored.map(zeroize::Zeroizing::new)) {
+        Some(k) => (k, None),
+        None => { let k = secrets::read_key(reference, wait).map_err(err)?; (k.clone(), Some(k)) }
+    };
+    let dir = tempfile::tempdir().map_err(err)?;
+    let out = dir.path().join("msgstore.db");
+    if let Err(e) = crypt15::decrypt_file(src, &key, &out) {
+        // A cached or stored key that no longer opens the backup is stale; do not keep offering it.
+        if matches!(e, crypt15::Crypt15Error::WrongKey) { secrets::forget_cached(); }
+        return Err(err(e));
+    }
+    Ok((dir, out, fresh))
+}
+
+/// After a phone sync: sort the phone's WhatsApp items into chats using the database just copied from it. Nothing for the
+/// user to do; the decrypted copy lives only for this call. Returns None when there is nothing to do, Err with a plain message otherwise.
+fn auto_match_chats(conn: &mut Connection, source_id: i64, serial: &str, report: &devices::WaDbReport) -> Option<Result<whatsapp::ResolveSummary, String>> {
+    let unsorted: i64 = conn.query_row("SELECT count(*) FROM occurrences WHERE wa = 1 AND chat_id IS NULL", [], |r| r.get(0)).unwrap_or(0);
+    if unsorted == 0 && !report.pulled {
+        return None;
+    }
+    let k = key_setting(Some(source_id));
+    let Some(reference) = setting(conn, &k) else {
+        return Some(Err("Chats were not matched: set this phone's WhatsApp backup key first.".into()));
+    };
+    let stored = setting(conn, &format!("{k}.key"));
+    let remember = setting(conn, &format!("{k}.remember")).as_deref() == Some("1");
+    let (_keep, db, fresh) = match decrypt_backup(&reference, stored, std::path::Path::new(&report.local_path), Duration::from_secs(90)) {
+        Ok(x) => x,
+        Err(e) => return Some(Err(format!("Chats were not matched: {e}"))),
+    };
+    if let (true, Some(key)) = (remember, fresh) {
+        store_key(conn, Some(source_id), &key);
+    }
+    let contacts = adb_for(serial).ok().map(|a| a.contacts()).unwrap_or_default();
+    let r = whatsapp::resolve_from_db(conn, Some(source_id), &db, &contacts).map(|mut s| {
+        s.backup_modified = Some(report.remote_mtime);
+        s
+    });
+    Some(r.map_err(|e| format!("Chats were not matched: {e:#}")))
+}
+
 fn store_key(conn: &Connection, source_id: Option<i64>, key: &str) {
     let _ = put_setting(conn, &format!("{}.key", key_setting(source_id)), Some(key));
     #[cfg(unix)]
@@ -658,20 +711,8 @@ pub async fn chats_resolve_backup(source_id: Option<i64>, backup_path: String, c
     // Decrypting and the 1Password prompt can take a while: keep them off the main thread.
     let (_keep, db_path) = if encrypted {
         let reference = reference.ok_or("Set where the backup key lives in 1Password first.")?;
-        let (dir, out, fresh) = tauri::async_runtime::spawn_blocking(move || -> CmdResult<(tempfile::TempDir, PathBuf, Option<zeroize::Zeroizing<String>>)> {
-            let (key, fresh) = match secrets::cached(&reference).or_else(|| stored.map(zeroize::Zeroizing::new)) {
-                Some(k) => (k, None),
-                None => { let k = secrets::read_key(&reference, std::time::Duration::from_secs(60)).map_err(err)?; (k.clone(), Some(k)) }
-            };
-            let dir = tempfile::tempdir().map_err(err)?;
-            let out = dir.path().join("msgstore.db");
-            if let Err(e) = crypt15::decrypt_file(&src, &key, &out) {
-                // A cached or stored key that no longer opens the backup is stale; do not keep offering it.
-                if matches!(e, crypt15::Crypt15Error::WrongKey) { secrets::forget_cached(); }
-                return Err(err(e));
-            }
-            Ok((dir, out, fresh))
-        }).await.map_err(err)??;
+        let src2 = src.clone();
+        let (dir, out, fresh) = tauri::async_runtime::spawn_blocking(move || decrypt_backup(&reference, stored, &src2, std::time::Duration::from_secs(60))).await.map_err(err)??;
         // Only a key that has just opened a backup is worth keeping.
         if let (true, Some(key)) = (remember, fresh) { store_key(&state.reader.lock().unwrap(), source_id, &key); }
         (Some(dir), out)
@@ -967,6 +1008,23 @@ pub fn media_response(app: &AppHandle, uri_path: &str, range: Option<&str>) -> R
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn auto_matching_after_a_sync_only_runs_when_it_can() {
+        let mut conn = crate::db::open_in_memory().unwrap();
+        let report = devices::WaDbReport { name: "msgstore.db.crypt15".into(), local_path: "/nonexistent/x".into(), remote_mtime: 1, size: 1, pulled: false };
+        // Nothing unsorted and nothing new: nothing to do.
+        assert!(auto_match_chats(&mut conn, 1, "S", &report).is_none());
+        // A new database but no key set: says so instead of failing the sync.
+        let fresh = devices::WaDbReport { pulled: true, ..report.clone() };
+        let r = auto_match_chats(&mut conn, 1, "S", &fresh).unwrap();
+        assert!(r.unwrap_err().contains("backup key"));
+        // A key reference but an unreadable backup: a plain message, no panic.
+        put_setting(&conn, &key_setting(Some(1)), Some("not-a-real-item")).unwrap();
+        put_setting(&conn, &format!("{}.key", key_setting(Some(1))), Some(&"ab".repeat(32))).unwrap();
+        let r = auto_match_chats(&mut conn, 1, "S", &fresh).unwrap();
+        assert!(r.unwrap_err().starts_with("Chats were not matched"));
+    }
+
     #[test]
     fn closing_waits_for_the_job_to_wind_down() {
         let running: Arc<Mutex<Option<(i64, Arc<AtomicBool>)>>> = Arc::new(Mutex::new(None));

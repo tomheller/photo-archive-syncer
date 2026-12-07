@@ -159,8 +159,16 @@
                 {#if s.whatsappDb}
                   <div class="cr"><Icon name="phone" /><span>
                     WhatsApp database {s.whatsappDb.pulled ? 'copied from the phone' : 'is up to date'} (backup from {human(s.whatsappDb.remoteMtime)}).
-                    <a href="/chats">Match chats</a> to sort the new WhatsApp items.
+                    {#if !s.whatsappMatch && !s.whatsappMatchError}<a href="/chats">Match chats</a> to sort the new WhatsApp items.{/if}
                   </span></div>
+                {/if}
+                {#if s.whatsappMatch}
+                  <div class="cr"><Icon name="chat" /><span>
+                    Chats matched: {plural(s.whatsappMatch.matched + s.whatsappMatch.matchedByName, 'item')} sorted{#if s.whatsappMatch.chatsCreated}, {plural(s.whatsappMatch.chatsCreated, 'new chat')}{/if}.
+                    {#if s.whatsappMatch.stillUnsorted}{n(s.whatsappMatch.stillUnsorted)} still unsorted (newer than WhatsApp's last backup).{/if}
+                  </span></div>
+                {:else if s.whatsappMatchError}
+                  <div class="cr warn"><Icon name="chat" /><span>{s.whatsappMatchError} <a href="/chats">Match chats by hand</a></span></div>
                 {/if}
                 {#each (s.roots ?? []).filter((r) => r.missing) as r (r.path)}
                   <div class="cr"><Icon name="phone" /><span>{r.label}: this folder does not exist on the phone, so it was skipped.</span></div>

@@ -96,3 +96,7 @@ Cancel used to be noticed only between batches of 64 files (about 30 s in a debu
 - A phone without USB debugging is found through GVfs (`gio mount -li`), mounted on demand and read as a folder (`MtpPhone`). Same `DeviceConnector` trait, same `/sdcard/...` paths, so adb and MTP syncs stat-skip each other's files. adb wins when both work. Unverified against a real phone (it was unplugged when this was written): check mount, listing speed and the WhatsApp database pull. Limits: SD cards not reachable, no live `since` speed-up (listing is a directory walk), phone must stay unlocked. No contacts (.vcf) over MTP.
 - WhatsApp's `WhatsApp Backup Excluded Stickers` folder holds zip files named `.webp`; it is no longer synced.
 - Viewer image no longer overflows its stage, scrubber no longer selects text while dragging, tiles have a hover ring, sidebar footer shows the real item count and last sync.
+
+## 9. Chats are matched automatically after a phone sync (done)
+
+After a sync that pulled (or already has) the phone's WhatsApp database and there are unsorted WhatsApp items (or the database is new), the app decrypts it into a temp folder using the phone's key (memory → stored → 1Password `op`, waits up to 90 s), matches chats, and deletes the decrypted copy. Contacts come from adb when available. Failures (no key set, 1Password locked, wrong key) are reported on the card and never fail the sync. The sync therefore may ask for 1Password approval unless the key is remembered.

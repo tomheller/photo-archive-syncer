@@ -68,7 +68,7 @@ export type DeviceInfo = {
 };
 export type DevicesView = { adb: string | null; devices: DeviceInfo[] };
 export type WaDbReport = { name: string; localPath: string; remoteMtime: number; size: number; pulled: boolean };
-export type SyncSummary = Summary & { roots: { label: string; path: string; files: number; missing: boolean }[]; skippedOlder: number; cutoff: number | null; whatsappDb: WaDbReport | null };
+export type SyncSummary = Summary & { roots: { label: string; path: string; files: number; missing: boolean }[]; skippedOlder: number; cutoff: number | null; whatsappDb: WaDbReport | null; whatsappMatch?: ResolveSummary; whatsappMatchError?: string };
 
 export type InboxItem = { name: string; kind: 'zip' | 'folder'; size: number; mtime: number; ready: boolean; imported: boolean };
 export type TakeoutStatus = { inbox: string; exists: boolean; autoImport: boolean; items: InboxItem[]; lastImportAt: number | null; itemsImported: number };
