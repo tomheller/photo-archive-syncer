@@ -238,8 +238,10 @@ pub struct Adb {
 impl Adb {
     pub fn shell(&self, cmd: &str) -> Result<String> {
         let out = Command::new(&self.bin).args(["-s", &self.serial, "shell", cmd]).output().context("could not run adb")?;
-        if !out.status.success() && out.stdout.is_empty() {
-            bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+        // A command that merely ends with a non-zero status (`test -d` on a missing folder) is not an adb failure.
+        let err = String::from_utf8_lossy(&out.stderr);
+        if !out.status.success() && out.stdout.is_empty() && !err.trim().is_empty() {
+            bail!("{}", err.trim());
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
@@ -452,7 +454,8 @@ const SYNC_MARGIN_SECS: i64 = 3 * 86400;
 
 fn is_wa_db_name(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    n.starts_with("msgstore") && (n.ends_with(".crypt15") || n.ends_with(".crypt14") || n.ends_with(".crypt12"))
+    // "msgstore-increment-N…" files are small deltas that cannot be opened on their own; only full backups count.
+    n.starts_with("msgstore") && !n.contains("increment") && (n.ends_with(".crypt15") || n.ends_with(".crypt14") || n.ends_with(".crypt12"))
 }
 
 /// Where a phone's pulled WhatsApp database is kept.
@@ -469,7 +472,7 @@ pub fn read_wa_db_report(library: &Path, source_id: i64) -> Option<WaDbReport> {
 pub fn fetch_wa_database(dev: &dyn DeviceConnector, library: &Path, source_id: i64) -> Result<Option<WaDbReport>> {
     let mut best: Option<RemoteFile> = None;
     for d in WA_DB_DIRS {
-        if let Some(files) = dev.list_files(d)? {
+        if let Some(files) = dev.list_files(d).ok().flatten() {
             for f in files {
                 if is_wa_db_name(f.path.rsplit('/').next().unwrap_or("")) && best.as_ref().is_none_or(|b| f.mtime > b.mtime) {
                     best = Some(f);
@@ -623,6 +626,18 @@ mod tests {
         assert_eq!(parse_stat_lines(wa, "/sdcard/WhatsApp/Media").len(), 1, "sticker-pack zips are not pictures");
         assert_eq!(parse_sd_volumes("emulated\nABCD-1234\nself\nnope-zzzz\n"), ["ABCD-1234"]);
         assert_eq!(sh_quote("it's"), "'it'\\''s'");
+    }
+
+    /// Needs a phone with USB debugging: `PAS_TEST_ADB_SERIAL=… cargo test real_phone_wa -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_phone_wa_database() {
+        let serial = std::env::var("PAS_TEST_ADB_SERIAL").expect("PAS_TEST_ADB_SERIAL");
+        let adb = Adb { bin: find_adb().unwrap(), serial };
+        let lib = TempDir::new().unwrap();
+        let r = fetch_wa_database(&adb, lib.path(), 1).unwrap();
+        println!("{r:?}");
+        assert!(r.is_some());
     }
 
     #[test]
@@ -801,6 +816,7 @@ mod tests {
         fs::write(dir.join("msgstore-2024-01-01.1.db.crypt14"), b"older").unwrap();
         fs::write(dir.join("msgstore.db.crypt15"), b"current backup").unwrap();
         fs::write(dir.join("wa.db.crypt15"), b"not the messages").unwrap();
+        fs::write(dir.join("msgstore-increment-2.db.crypt15"), b"tiny delta").unwrap();
         let p = FolderPhone { base: dev.path().into() };
         let mut conn = db::open_in_memory().unwrap();
         let id = phone(&conn, "Pixel", "P1", "google");
