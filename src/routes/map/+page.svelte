@@ -3,9 +3,11 @@
   import { onMount } from 'svelte';
   import MediaThumb from '#lib/components/MediaThumb.svelte';
   import { inTauri, mapClusters, type Cluster } from '#lib/api';
-  import { ui } from '#lib/ui.svelte';
+  import { loadLand, type Land } from '#lib/geo';
 
-  // A plain equirectangular plot, no map tiles: everything stays offline. Longitude → x, latitude → y.
+  // A plain equirectangular plot over bundled country outlines (no map tiles): everything stays offline. Longitude → x, latitude → y.
+  let canvas: HTMLCanvasElement;
+  let land = $state<Land>([]);
   let box: HTMLDivElement;
   let w = $state(900), h = $state(600);
   let cx = $state(10), cy = $state(30);          // centre (lon, lat)
@@ -90,6 +92,36 @@
     for (let v = Math.ceil(s0 / step) * step; v <= n0 && out.length < 160; v += step) out.push({ v, lon: false });
     return out;
   });
+  // Outlines at 50 m zoomed out, 10 m once closer than ~0.05°/px.
+  const res = $derived(dpp < 0.05 ? '10m' : '50m');
+  $effect(() => { const r = res; void loadLand(r).then((l) => { if (r === res) land = l; }); });
+  $effect(() => {
+    const L = land, W = w, H = h, X = cx, Y = cy, D = dpp;
+    if (!canvas) return;
+    const dr = window.devicePixelRatio || 1;
+    canvas.width = W * dr; canvas.height = H * dr;
+    const g = canvas.getContext('2d')!;
+    g.scale(dr, dr);
+    const css = getComputedStyle(canvas);
+    const edge = css.getPropertyValue('--border') || '#444';
+    g.fillStyle = edge; g.strokeStyle = edge;
+    g.lineWidth = 1; g.lineJoin = 'round';
+    const [w0, e0, s0, n0] = [X - (W / 2) * D, X + (W / 2) * D, Y - (H / 2) * D, Y + (H / 2) * D];
+    const step = Math.max(1, Math.floor(0.6 * D / 0.01)); // skip vertices closer than ~0.6 px
+    for (const c of L) {
+      if (c.bbox[2] < w0 || c.bbox[0] > e0 || c.bbox[3] < s0 || c.bbox[1] > n0) continue;
+      g.beginPath();
+      for (const r of c.rings) {
+        const n = r.length / 2;
+        for (let i = 0; i < n; i += i + step < n ? step : 1) {
+          const x = W / 2 + (r[i * 2] - X) / D, y = H / 2 - (r[i * 2 + 1] - Y) / D;
+          if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+        }
+        g.closePath();
+      }
+      g.globalAlpha = 0.3; g.fill(); g.globalAlpha = 1; g.stroke();
+    }
+  });
   const total = $derived(clusters.reduce((n, c) => n + c.count, 0));
   const biggest = $derived([...clusters].sort((a, b) => b.count - a.count).slice(0, 6));
 </script>
@@ -105,6 +137,7 @@
 
 <div class="content">
   <div class="map" bind:this={box} role="application" aria-label="Photo locations" onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onwheel={wheel}>
+    <canvas bind:this={canvas} style="width:{w}px;height:{h}px" aria-hidden="true"></canvas>
     <svg width={w} height={h} aria-hidden="true">
       {#each grid as g, i (i)}
         {#if g.lon}<line x1={sx(g.v)} x2={sx(g.v)} y1="0" y2={h} />{:else}<line y1={sy(g.v)} y2={sy(g.v)} x1="0" x2={w} />{/if}
@@ -136,7 +169,9 @@
 <style>
   .map { position: absolute; inset: 0; overflow: hidden; cursor: grab; touch-action: none; background: var(--bg); }
   .map:active { cursor: grabbing; }
-  line { stroke: var(--border); stroke-width: 1; }
+  canvas { position: absolute; inset: 0; }
+  svg { position: absolute; inset: 0; }
+  line { stroke: var(--border); stroke-width: 1; opacity: .35; }
   .dot { cursor: pointer; outline: none; }
   .dot circle { fill: color-mix(in srgb, var(--accent) 55%, transparent); stroke: var(--accent); stroke-width: 1.5; }
   .dot.on circle, .dot:focus-visible circle { fill: color-mix(in srgb, var(--accent) 85%, transparent); }
