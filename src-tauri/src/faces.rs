@@ -525,8 +525,8 @@ pub fn get_person(conn: &Connection, id: i64, offset: usize, limit: usize) -> Re
     )?;
     let years: Vec<YearCount> = {
         let mut s = conn.prepare(
-            "SELECT CAST(strftime('%Y', a.taken_at_utc + a.utc_offset_min * 60, 'unixepoch') AS INTEGER) y, count(DISTINCT a.id)
-             FROM faces f JOIN assets a ON a.id = f.asset_id AND a.trashed_at IS NULL WHERE f.person_id = ?1 GROUP BY y ORDER BY y",
+            "SELECT CAST(strftime('%Y', a.taken_at_utc + a.utc_offset_min * 60, 'unixepoch') AS INTEGER) yr, count(DISTINCT a.id)
+             FROM faces f JOIN assets a ON a.id = f.asset_id AND a.trashed_at IS NULL WHERE f.person_id = ?1 GROUP BY yr ORDER BY yr",
         )?;
         let rows = s.query_map([id], |r| Ok(YearCount { year: r.get(0)?, photos: r.get(1)? }))?;
         rows.collect::<rusqlite::Result<_>>()?
@@ -914,10 +914,13 @@ mod tests {
         let pid: i64 = c.query_row("SELECT person_id FROM faces WHERE asset_id = 40", [], |r| r.get(0)).unwrap();
         // force the odd one into the group (as an automatic grouping mistake would)
         c.execute("UPDATE faces SET person_id = ?1 WHERE id = ?2", params![pid, odd]).unwrap();
+        c.execute("UPDATE faces SET y = id * 0.01", []).unwrap(); // faces have a y column too: the year grouping must not use it
         let d = get_person(&c, pid, 0, 20).unwrap();
         assert_eq!(d.shown.last().unwrap().id, odd);
         assert_eq!(d.to_check, 1);
         assert_eq!(d.sure, 9);
+        let ys: Vec<i32> = d.years.iter().map(|y| y.year).collect();
+        assert_eq!(ys.len(), ys.iter().collect::<std::collections::HashSet<_>>().len(), "one entry per year: {ys:?}");
         let tail = get_person(&c, pid, 9, 5).unwrap();
         assert_eq!((tail.shown.len(), tail.shown[0].id), (1, odd));
     }
