@@ -253,6 +253,30 @@ mod tests {
     }
 
     #[test]
+    fn forwarded_messages_are_recorded_when_the_backup_says_so_and_unknown_when_it_does_not() {
+        let dir = TempDir::new().unwrap();
+        let mut conn = db::open_in_memory().unwrap();
+        let p = source(&conn, "Pixel");
+        let (a, b) = (asset(&conn, 1, 1), asset(&conn, 2, 2));
+        occ(&conn, a, p, &format!("{WA}/WhatsApp Images/a.jpg"), 1001);
+        occ(&conn, b, p, &format!("{WA}/WhatsApp Images/b.jpg"), 1002);
+        let db_file = msgstore(&dir, &[
+            (1, "41791234567@s.whatsapp.net", None, "Media/WhatsApp Images/a.jpg", 1001),
+            (2, "41791234567@s.whatsapp.net", None, "Media/WhatsApp Images/b.jpg", 1002),
+        ]);
+        let src = Connection::open(&db_file).unwrap();
+        // no such column: unknown, not "not forwarded"
+        let none: Option<i64> = conn.query_row("SELECT forwarded FROM occurrences LIMIT 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(none, None);
+        src.execute_batch("ALTER TABLE message ADD COLUMN forward_score INTEGER; UPDATE message SET forward_score = 4 WHERE _id = 1; UPDATE message SET forward_score = 0 WHERE _id = 2;").unwrap();
+        drop(src);
+        let s = resolve_from_db(&mut conn, None, &db_file, &no_contacts()).unwrap();
+        assert_eq!((s.forward_column.as_deref(), s.forwarded), (Some("forward_score"), 1), "{s:?}");
+        let f = |id: i64| -> Option<i64> { conn.query_row("SELECT forwarded FROM occurrences WHERE asset_id = ?1", [id], |r| r.get(0)).unwrap() };
+        assert_eq!((f(a), f(b)), (Some(1), Some(0)));
+    }
+
+    #[test]
     fn contact_names_arrive_later_and_aliases_are_never_overwritten() {
         let dir = TempDir::new().unwrap();
         let mut conn = db::open_in_memory().unwrap();

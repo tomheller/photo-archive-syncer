@@ -79,7 +79,7 @@ export type TakeoutSummary = Summary & { archives: number; withSidecar: number; 
 
 export type ChatCard = { id: number; name: string; alias: string | null; isGroup: boolean; items: number; latestUtc: number | null; coverId: number | null; phones: string[] };
 export type ChatsOverview = { chats: ChatCard[]; unsorted: { items: number; covers: number[] }; whatsappItems: number };
-export type ResolveSummary = { matched: number; matchedByName: number; ambiguous: number; stillUnsorted: number; chatsCreated: number; backupModified: number | null };
+export type ResolveSummary = { matched: number; matchedByName: number; ambiguous: number; stillUnsorted: number; chatsCreated: number; backupModified: number | null; forwardColumn?: string | null; forwarded?: number; forwardHint?: string[] };
 
 export type Tier = 'exact' | 'very' | 'similar';
 export type DupMember = {

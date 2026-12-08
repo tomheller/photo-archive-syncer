@@ -122,6 +122,11 @@ pub struct ResolveSummary {
     /// WhatsApp files still without a chat after this run: newer than the backup, or not in it.
     pub still_unsorted: usize,
     pub chats_created: usize,
+    /// Which message column told us about forwarding (none: this backup does not say), and how many matched files were forwarded.
+    pub forward_column: Option<String>,
+    pub forwarded: usize,
+    /// Tables or indexes in the backup with "forward" in their name, listed only when no known column was found.
+    pub forward_hint: Vec<String>,
     /// When the database file was last written, i.e. how old the backup is.
     pub backup_modified: Option<i64>,
 }
@@ -132,23 +137,35 @@ struct Row {
     jid: String,
     subject: Option<String>,
     from_me: bool,
+    forwarded: Option<bool>,
 }
 
-fn read_messages(db: &Path) -> Result<Vec<Row>> {
+/// WhatsApp has called this column different things over the years; use the first one the backup has.
+const FORWARD_COLUMNS: [&str; 3] = ["forwarded", "forward_score", "is_forwarded"];
+
+/// The messages with media, and the name of the column that said which were forwarded (none if the backup has none).
+fn read_messages(db: &Path) -> Result<(Vec<Row>, Option<&'static str>, Vec<String>)> {
     let src = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).with_context(|| format!("cannot open {}", db.display()))?;
+    let cols: Vec<String> = src.prepare("PRAGMA table_info(message)").and_then(|mut s| s.query_map([], |r| r.get::<_, String>(1))?.collect()).unwrap_or_default();
+    let fwd = FORWARD_COLUMNS.iter().copied().find(|c| cols.iter().any(|x| x == c));
+    // Anything else in the backup that mentions forwarding, so an unknown layout can be told apart from "none".
+    let hint: Vec<String> = if fwd.is_some() { vec![] } else {
+        src.prepare("SELECT name FROM sqlite_master WHERE name LIKE '%forward%'").and_then(|mut s| s.query_map([], |r| r.get::<_, String>(0))?.collect()).unwrap_or_default()
+    };
+    let fwd_sql = fwd.map(|c| format!("COALESCE(m.{c}, 0) > 0")).unwrap_or_else(|| "NULL".into());
     let mut stmt = src
-        .prepare(
-            "SELECT mm.file_path, mm.file_size, j.raw_string, c.subject, m.from_me
+        .prepare(&format!(
+            "SELECT mm.file_path, mm.file_size, j.raw_string, c.subject, m.from_me, {fwd_sql}
              FROM message_media mm
              JOIN message m ON m._id = mm.message_row_id
              JOIN chat c ON c._id = m.chat_row_id
              JOIN jid j ON j._id = c.jid_row_id
              WHERE mm.file_path IS NOT NULL AND mm.file_path <> ''
-             ORDER BY m._id",
-        )
+             ORDER BY m._id"
+        ))
         .map_err(|_| anyhow::anyhow!("This does not look like a WhatsApp message database, or it is in an older format that is not supported yet."))?;
-    let rows = stmt.query_map([], |r| Ok(Row { file_path: r.get(0)?, size: r.get(1).ok(), jid: r.get(2)?, subject: r.get(3)?, from_me: r.get::<_, i64>(4)? != 0 }))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    let rows = stmt.query_map([], |r| Ok(Row { file_path: r.get(0)?, size: r.get(1).ok(), jid: r.get(2)?, subject: r.get(3)?, from_me: r.get::<_, i64>(4)? != 0, forwarded: r.get::<_, Option<i64>>(5)?.map(|v| v != 0) }))?;
+    Ok((rows.collect::<rusqlite::Result<_>>()?, fwd, hint))
 }
 
 /// Find or create the chat for a WhatsApp id, keeping names current: a group's subject, a contact's name once known.
@@ -183,11 +200,13 @@ pub fn chat_for(conn: &Connection, raw_jid: &str, subject: Option<&str>, contact
 /// Attach WhatsApp files to their chats using a decrypted `msgstore.db`. `source_id` limits it to one phone (the database
 /// belongs to one WhatsApp account). Only files with no chat yet are touched, so manual assignments survive a re-run.
 pub fn resolve_from_db(conn: &mut Connection, source_id: Option<i64>, msgstore: &Path, contacts: &HashMap<String, String>) -> Result<ResolveSummary> {
-    let rows = read_messages(msgstore)?;
+    let (rows, fwd_column, fwd_hint) = read_messages(msgstore)?;
     if rows.is_empty() {
         bail!("That database has no media messages in it.");
     }
     let mut sum = ResolveSummary { backup_modified: std::fs::metadata(msgstore).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64), ..Default::default() };
+    sum.forward_column = fwd_column.map(String::from);
+    sum.forward_hint = fwd_hint;
 
     // path (lower-cased) → chats that sent or received it, earliest message first; file name → the same with sizes
     let mut by_path: HashMap<String, Vec<usize>> = HashMap::new();
@@ -233,7 +252,10 @@ pub fn resolve_from_db(conn: &mut Connection, source_id: Option<i64>, msgstore: 
         };
         if let Some(c) = chat {
             // The message knows better than the folder who sent it.
-            tx.execute("UPDATE occurrences SET chat_id = ?2, from_me = ?3 WHERE id = ?1", params![occ, c, first.from_me as i64])?;
+            // Forwarded if any message that carried this file was.
+            let fwd = hit.iter().filter_map(|&i| rows[i].forwarded).reduce(|a, b| a || b);
+            tx.execute("UPDATE occurrences SET chat_id = ?2, from_me = ?3, forwarded = ?4 WHERE id = ?1", params![occ, c, first.from_me as i64, fwd.map(|f| f as i64)])?;
+            if fwd == Some(true) { sum.forwarded += 1; }
             if by_filename { sum.matched_by_name += 1 } else { sum.matched += 1 }
         }
     }
@@ -244,6 +266,9 @@ pub fn resolve_from_db(conn: &mut Connection, source_id: Option<i64>, msgstore: 
         sum.chats_created += n;
     }
     sum.still_unsorted = tx.query_row("SELECT count(*) FROM occurrences WHERE wa = 1 AND chat_id IS NULL AND (?1 IS NULL OR source_id = ?1)", [source_id], |r| r.get::<_, i64>(0))? as usize;
+    // Kept so a backup layout we do not know yet can be diagnosed afterwards without the key.
+    let info = format!("column={:?} forwarded={} hint={:?}", sum.forward_column, sum.forwarded, sum.forward_hint);
+    tx.execute("INSERT INTO settings (key, value) VALUES ('wa_forward_info', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [info])?;
     tx.commit()?;
     Ok(sum)
 }

@@ -4,7 +4,7 @@ use anyhow::Result;
 use rusqlite::Connection;
 use std::path::Path;
 
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql"), include_str!("../migrations/0002_dedupe.sql"), include_str!("../migrations/0003_trips.sql"), include_str!("../migrations/0004_chats.sql"), include_str!("../migrations/0005_wa_folders.sql"), include_str!("../migrations/0006_direction.sql"), include_str!("../migrations/0007_owner.sql"), include_str!("../migrations/0008_faces.sql"), include_str!("../migrations/0009_person_cover.sql"), include_str!("../migrations/0010_media_class.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql"), include_str!("../migrations/0002_dedupe.sql"), include_str!("../migrations/0003_trips.sql"), include_str!("../migrations/0004_chats.sql"), include_str!("../migrations/0005_wa_folders.sql"), include_str!("../migrations/0006_direction.sql"), include_str!("../migrations/0007_owner.sql"), include_str!("../migrations/0008_faces.sql"), include_str!("../migrations/0009_person_cover.sql"), include_str!("../migrations/0010_media_class.sql"), include_str!("../migrations/0011_forwarded.sql")];
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
