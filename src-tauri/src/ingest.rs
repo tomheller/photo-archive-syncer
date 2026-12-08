@@ -18,6 +18,7 @@ use std::time::UNIX_EPOCH;
 use walkdir::WalkDir;
 
 const BATCH: usize = 64;
+static PULL_POOL: std::sync::LazyLock<rayon::ThreadPool> = std::sync::LazyLock::new(|| rayon::ThreadPoolBuilder::new().num_threads(4).build().expect("pull pool"));
 
 #[derive(Debug, Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -164,17 +165,30 @@ pub fn import_remote(
         let pulls = staging.join("pull");
         let mut entries = vec![];
         let mut prepared: Vec<Prepared> = vec![];
-        for (i, f) in chunk.into_iter().enumerate() {
-            if cancel.load(Ordering::Relaxed) {
-                break;
+        // Pull several files at once: each `adb pull` is a process with a round trip, so one at a time leaves the
+        // cable idle. A small dedicated pool keeps a phone from being overwhelmed.
+        let pulled: Vec<(RemoteFile, std::path::PathBuf, Result<()>)> = PULL_POOL.install(|| {
+            chunk
+                .into_par_iter()
+                .enumerate()
+                .map(|(i, f)| {
+                    let name = f.path.rsplit('/').next().unwrap_or("file").to_string();
+                    let dest = pulls.join(i.to_string()).join(name);
+                    if cancel.load(Ordering::Relaxed) {
+                        return (f, dest, Err(anyhow::anyhow!("cancelled")));
+                    }
+                    let ok = fs::create_dir_all(dest.parent().unwrap()).map_err(anyhow::Error::from).and_then(|_| pull(&f.path, &dest)).and_then(|_| {
+                        let got = fs::metadata(&dest)?.len();
+                        if got != f.size { anyhow::bail!("size changed while copying ({got} of {} bytes)", f.size) } else { Ok(()) }
+                    });
+                    (f, dest, ok)
+                })
+                .collect()
+        });
+        for (f, dest, ok) in pulled {
+            if cancel.load(Ordering::Relaxed) && ok.is_err() && !dest.exists() {
+                continue; // never pulled because of Cancel; picked up again next time
             }
-            let name = f.path.rsplit('/').next().unwrap_or("file");
-            let dir = pulls.join(i.to_string());
-            let dest = dir.join(name);
-            let ok = fs::create_dir_all(&dir).map_err(anyhow::Error::from).and_then(|_| pull(&f.path, &dest)).and_then(|_| {
-                let got = fs::metadata(&dest)?.len();
-                if got != f.size { anyhow::bail!("size changed while copying ({got} of {} bytes)", f.size) } else { Ok(()) }
-            });
             match (ok, meta::kind_of(&dest)) {
                 (Ok(()), Some(kind)) => entries.push(Entry { path: dest, source_path: f.path, kind, size: f.size, mtime: f.mtime, sidecar: f.sidecar }),
                 (Err(e), _) => prepared.push(Prepared::Failed { error: format!("{}: {e:#}", f.path) }),

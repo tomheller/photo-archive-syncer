@@ -59,8 +59,7 @@ fn write_sizes(mut img: DynamicImage, library: &Path, hash_hex: &str, orientatio
         let rgb = cur.to_rgb8();
         let mut f = fs::File::create(&tmp)?;
         JpegEncoder::new_with_quality(&mut f, 82).encode_image(&rgb)?;
-        f.sync_all()?;
-        fs::rename(&tmp, &dest)?;
+        fs::rename(&tmp, &dest)?; // no fsync: a thumbnail is cheap to cut again
     }
     Ok(())
 }
