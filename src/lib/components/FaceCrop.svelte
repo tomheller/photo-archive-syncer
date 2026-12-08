@@ -14,9 +14,10 @@
   // A square around the face with some margin: the whole photo is scaled and shifted inside a clipped box.
   const g = $derived.by(() => {
     if (!face) return null;
-    const side = Math.max(face.w * face.imgW, face.h * face.imgH) * 1.7;
+    // Never wider than the photo, and slid back inside it when the face is near an edge, so no empty margin shows.
+    const side = Math.min(Math.max(face.w * face.imgW, face.h * face.imgH) * 1.7, face.imgW, face.imgH);
     const sx = side / face.imgW, sy = side / face.imgH;
-    const cx = face.x + face.w / 2, cy = face.y + face.h / 2;
+    const cx = Math.min(1 - sx / 2, Math.max(sx / 2, face.x + face.w / 2)), cy = Math.min(1 - sy / 2, Math.max(sy / 2, face.y + face.h / 2));
     return { w: 100 / sx, h: 100 / sy, left: (-(cx - sx / 2) / sx) * 100, top: (-(cy - sy / 2) / sy) * 100 };
   });
   // Browser-only mock: the design's drawn stand-in face, coloured from the face id.
