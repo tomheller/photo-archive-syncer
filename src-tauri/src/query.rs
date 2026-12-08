@@ -16,6 +16,8 @@ pub struct Filter {
     pub trashed: bool,
     /// Hide anything that was seen in a chat (WhatsApp). Chat attribution arrives with M7; until then this matches nothing.
     pub hide_whatsapp: bool,
+    /// Leave out memes, GIFs, stickers and screenshots (see `media_class`).
+    pub hide_graphics: bool,
     pub source_id: Option<i64>,
     /// Collapse each open duplicate group into one entry (its recommended copy) and report the stack size.
     pub stack_duplicates: bool,
@@ -57,6 +59,9 @@ impl Filter {
         if self.hide_whatsapp {
             // Hide WhatsApp-only items. A photo that also exists as a camera original stays: it is not just a chat copy.
             sql.push_str(" AND NOT (EXISTS (SELECT 1 FROM occurrences o WHERE o.asset_id = assets.id AND o.wa = 1) AND NOT EXISTS (SELECT 1 FROM occurrences o WHERE o.asset_id = assets.id AND o.wa = 0))");
+        }
+        if self.hide_graphics {
+            sql.push_str(" AND media_class IS NULL");
         }
         if self.stack_duplicates && !self.trashed {
             // Hide the other copies, but only while the recommended copy is still around to stand in for them.
@@ -251,6 +256,8 @@ pub struct Detail {
     pub trip: Option<TripRef>,
     /// People recognised in this item.
     pub people: Vec<PersonInPhoto>,
+    /// "gif" | "sticker" | "screenshot" | "meme"; none for an ordinary photo or video.
+    pub media_class: Option<String>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -271,14 +278,14 @@ pub struct TripRef {
 pub fn get_detail(conn: &Connection, id: i64) -> Result<Detail> {
     let mut d = conn.query_row(
         "SELECT id, kind, path, size_bytes, width, height, duration_ms, taken_at_utc, utc_offset_min, taken_at_source,
-                lat, lon, camera_make, camera_model, is_favorite FROM assets WHERE id = ?1",
+                lat, lon, camera_make, camera_model, is_favorite, media_class FROM assets WHERE id = ?1",
         [id],
         |r| {
             Ok(Detail {
                 id: r.get(0)?, kind: r.get(1)?, path: r.get(2)?, size_bytes: r.get(3)?, width: r.get(4)?, height: r.get(5)?,
                 duration_ms: r.get(6)?, taken_at_utc: r.get(7)?, utc_offset_min: r.get(8)?, taken_at_source: r.get(9)?,
                 lat: r.get(10)?, lon: r.get(11)?, camera_make: r.get(12)?, camera_model: r.get(13)?,
-                favorite: r.get::<_, i64>(14)? != 0, occurrences: vec![], trip: None, people: vec![],
+                favorite: r.get::<_, i64>(14)? != 0, occurrences: vec![], trip: None, people: vec![], media_class: r.get(15)?,
             })
         },
     )?;

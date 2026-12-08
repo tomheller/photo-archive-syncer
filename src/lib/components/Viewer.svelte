@@ -5,7 +5,7 @@
   import { library } from '#lib/library.svelte';
   import { people } from '#lib/people.svelte';
   import { toasts } from '#lib/toasts.svelte';
-  import { inTauri, mediaUrl, thumbUrl, getDetail, type Detail } from '#lib/api';
+  import { inTauri, mediaClassSet, mediaUrl, thumbUrl, getDetail, type Detail } from '#lib/api';
   import { fmtBytes, fmtDateTime, DATE_SOURCE, waLabel } from '#lib/format';
 
   type Props = { index: number; trashView?: boolean; onclose: () => void; onindex: (i: number) => void; onfavorite: (id: number, value: boolean) => void; ontrash: (id: number) => void };
@@ -17,6 +17,11 @@
   let idle: ReturnType<typeof setTimeout>;
   let detail = $state<Detail | null>(null);
   let drafts = $state<Record<number, string>>({});
+  async function notGraphic() {
+    if (!detail) return;
+    try { await mediaClassSet([detail.id], null); detail = { ...detail, mediaClass: null }; toasts.show('Marked as a real photo.'); }
+    catch (e) { toasts.show(String(e)); }
+  }
   async function nameFace(pid: number) {
     const v = (drafts[pid] ?? '').trim();
     if (!v || !detail) return;
@@ -115,6 +120,10 @@
           {#if detail?.lat != null && detail.lon != null}<dt>Location</dt><dd>{detail.lat.toFixed(4)}, {detail.lon.toFixed(4)}</dd>{/if}
           {#if detail}<dt>File</dt><dd style="word-break:break-all">{detail.path}</dd>{/if}
         </dl>
+      {/if}
+      {#if detail?.mediaClass}
+        <div class="fx ai g8" style="margin-top:20px"><span class="chip">Looks like {({ gif: 'a GIF', sticker: 'a sticker', screenshot: 'a screenshot', meme: 'a meme' })[detail.mediaClass]}</span>
+          <button class="btn ghost sm" onclick={notGraphic}>It’s a real photo</button></div>
       {/if}
       {#if detail?.trip}
         <h4 class="up" style="margin:20px 0 8px">Trip</h4>

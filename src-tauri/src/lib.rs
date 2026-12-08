@@ -1,4 +1,5 @@
 mod backup;
+mod media_class;
 mod chats;
 mod crypt15;
 mod commands;
@@ -39,6 +40,16 @@ pub fn run() {
                 let (db, lib) = (st.db_path.clone(), st.library.lock().unwrap().clone());
                 std::thread::spawn(move || { let _ = backup::maybe_snapshot(&db, &lib); });
             }
+            {
+                // Libraries from before this existed: look at everything not classified yet, in the background.
+                let st = app.state::<commands::AppState>();
+                let (db, lib) = (st.db_path.clone(), st.library.lock().unwrap().clone());
+                std::thread::spawn(move || {
+                    if let Ok(mut c) = db::open(&db) {
+                        let _ = media_class::classify_pending(&mut c, &lib, &std::sync::atomic::AtomicBool::new(false));
+                    }
+                });
+            }
             Ok(())
         })
         .register_uri_scheme_protocol("media", |ctx, req| {
@@ -56,6 +67,7 @@ pub fn run() {
             commands::set_favorite,
             commands::dates_guessed,
             commands::faces_scan,
+            commands::media_class_set,
             commands::people_list,
             commands::person_get,
             commands::person_rename,

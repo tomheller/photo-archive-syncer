@@ -8,7 +8,7 @@ export const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in
 export type Granularity = 'year' | 'month' | 'day';
 export type Filter = {
   favoritesOnly?: boolean; kind?: 'photo' | 'video'; hasLocation?: boolean;
-  trashed?: boolean; hideWhatsapp?: boolean; sourceId?: number; stackDuplicates?: boolean;
+  trashed?: boolean; hideWhatsapp?: boolean; hideGraphics?: boolean; sourceId?: number; stackDuplicates?: boolean;
   tripId?: number; hideInferred?: boolean; personId?: number; chatId?: number; unsorted?: boolean; direction?: 'sent' | 'received'; phoneId?: number;
 };
 export type SourceInfo = { id: number; kind: string; name: string; owner: string | null; items: number };
@@ -35,6 +35,7 @@ export type Detail = {
   occurrences: { sourceKind: string; sourceName: string; sourcePath: string; chat?: string | null; whatsapp?: boolean; direction?: 'sent' | 'received' | null; owner?: string | null }[];
   trip?: { id: number; name: string } | null;
   people?: { id: number; name: string | null; face: FaceRef }[];
+  mediaClass?: 'gif' | 'sticker' | 'screenshot' | 'meme' | null;
 };
 export type Summary = {
   discovered: number; skippedUnchanged: number; newAssets: number; alreadyInLibrary: number;
@@ -219,3 +220,4 @@ export async function pickFolder(): Promise<string | null> {
   const r = await open({ directory: true, multiple: false, title: 'Import photos from folder' });
   return typeof r === 'string' ? r : null;
 }
+export const mediaClassSet = (ids: number[], cls: string | null) => invoke<void>('media_class_set', { ids, class: cls });

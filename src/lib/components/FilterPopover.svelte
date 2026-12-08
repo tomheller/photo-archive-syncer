@@ -71,6 +71,7 @@
   {/if}
   {#if !chatView}
   <div class="row"><span class="fx ai g8"><i class="dot" style="background:var(--wa)"></i>WhatsApp media</span><button class="sw" class:on={!ui.filter.hideWhatsapp} role="switch" aria-checked={!ui.filter.hideWhatsapp} aria-label="Show WhatsApp media" onclick={() => (ui.filter.hideWhatsapp = !ui.filter.hideWhatsapp)}></button></div>
+  <div class="row"><span>Memes, GIFs &amp; stickers</span><button class="sw" class:on={!ui.filter.hideGraphics} role="switch" aria-checked={!ui.filter.hideGraphics} aria-label="Show memes, GIFs and stickers" onclick={() => (ui.filter.hideGraphics = !ui.filter.hideGraphics)}></button></div>
   <div class="row"><span>Has location</span><button class="sw" class:on={ui.filter.hasLocation} role="switch" aria-checked={ui.filter.hasLocation} aria-label="Has location" onclick={() => (ui.filter.hasLocation = !ui.filter.hasLocation)}></button></div>
   {/if}
   {#if named.length && !chatView}

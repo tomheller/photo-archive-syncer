@@ -205,6 +205,13 @@ pub fn faces_scan(app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
     )
 }
 
+/// "This is a real photo" (`class` none) or a manual label; the choice sticks.
+#[tauri::command]
+pub fn media_class_set(ids: Vec<i64>, class: Option<String>, state: State<AppState>) -> CmdResult<()> {
+    let class = class.filter(|c| ["gif", "sticker", "screenshot", "meme"].contains(&c.as_str()));
+    crate::media_class::set_class(&state.reader.lock().unwrap(), &ids, class.as_deref()).map_err(err)
+}
+
 #[tauri::command]
 pub fn people_list(include_singles: Option<bool>, state: State<AppState>) -> CmdResult<crate::faces::PeopleOverview> {
     crate::faces::list_people(&state.reader.lock().unwrap(), include_singles.unwrap_or(false)).map_err(err)
@@ -403,6 +410,9 @@ fn start_job(app: AppHandle, state: &AppState, kind: &'static str, payload: serd
                     run_job(&app, &mut conn, &progress_conn, &library, id3, "face_scan", &cancel, face_scan_work());
                 }
             }
+        }
+        if ok {
+            let _ = crate::media_class::classify_pending(&mut conn, &library, &cancel); // quick, and a failure must not fail the import
         }
         *app.state::<AppState>().running.lock().unwrap() = None;
     });

@@ -223,6 +223,7 @@
           favoritesOnly: mode === 'favorites' || ui.filter.favoritesOnly || undefined,
           hasLocation: ui.filter.hasLocation || undefined,
           hideWhatsapp: ui.filter.hideWhatsapp || undefined,
+          hideGraphics: ui.filter.hideGraphics || undefined,
           direction: ui.filter.direction,
           phoneId: ui.filter.phoneId,
           sourceId: ui.filter.sourceId,

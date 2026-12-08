@@ -16,14 +16,14 @@ class UiState {
   zoom = $state<Zoom>('month');
   tileSize = $state(3);
   /** Timeline filters (Favorites/Trash views layer their own on top). */
-  filter = $state<{ kind?: 'photo' | 'video'; favoritesOnly: boolean; hasLocation: boolean; hideWhatsapp: boolean; sourceId?: number; direction?: 'sent' | 'received'; phoneId?: number; personId?: number }>({
+  filter = $state<{ kind?: 'photo' | 'video'; favoritesOnly: boolean; hasLocation: boolean; hideWhatsapp: boolean; hideGraphics?: boolean; sourceId?: number; direction?: 'sent' | 'received'; phoneId?: number; personId?: number }>({
     favoritesOnly: false, hasLocation: false, hideWhatsapp: false
   });
   selectMode = $state(false);
 
   get activeFilters() {
     const f = this.filter;
-    return (f.kind ? 1 : 0) + +f.favoritesOnly + +f.hasLocation + +f.hideWhatsapp + (f.sourceId !== undefined ? 1 : 0) + (f.direction ? 1 : 0) + (f.phoneId !== undefined ? 1 : 0) + (f.personId !== undefined ? 1 : 0);
+    return (f.kind ? 1 : 0) + +f.favoritesOnly + +f.hasLocation + +f.hideWhatsapp + +!!f.hideGraphics + (f.sourceId !== undefined ? 1 : 0) + (f.direction ? 1 : 0) + (f.phoneId !== undefined ? 1 : 0) + (f.personId !== undefined ? 1 : 0);
   }
   resetFilters() {
     this.filter = { favoritesOnly: false, hasLocation: false, hideWhatsapp: false };
