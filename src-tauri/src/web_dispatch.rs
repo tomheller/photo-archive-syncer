@@ -69,6 +69,16 @@ pub async fn dispatch(app: &AppHandle, name: &str, args: Value) -> Result<Value,
             let a: A = de(args)?;
             ser(commands::search_interpret(a.query, app.state()))
         }
+        "tags_status" => ser(commands::tags_status(app.state())),
+        "tags_set_auto" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A { on: bool }
+            let a: A = de(args)?;
+            ser(commands::tags_set_auto(a.on, app.state()))
+        }
+        "tags_install" => ser(commands::tags_install(app.clone(), app.state())),
+        "tags_scan" => ser(commands::tags_scan(app.clone(), app.state())),
         "on_this_day" => ser(commands::on_this_day(app.state())),
         "map_clusters" => {
             #[derive(serde::Deserialize)]

@@ -214,7 +214,57 @@ pub fn media_class_set(ids: Vec<i64>, class: Option<String>, state: State<AppSta
 
 #[tauri::command]
 pub fn search_interpret(query: String, state: State<AppState>) -> CmdResult<crate::search::Interpretation> {
-    crate::search::interpret(&state.reader.lock().unwrap(), &query).map_err(err)
+    let conn = state.reader.lock().unwrap();
+    let mut r = crate::search::interpret(&conn, &query).map_err(err)?;
+    // Words that are not a name, place, date or tag: look for them in the pictures themselves, if the model is installed.
+    if !r.filter.text.is_empty() {
+        let data = state.db_path.parent().unwrap_or(std::path::Path::new("."));
+        if crate::clip::installed(data) {
+            let phrase = r.filter.text.join(" ");
+            if let Ok(clip) = crate::tagging::engine(data) {
+                let ids = crate::tagging::semantic_ids(&conn, &clip, &format!("a photo of {phrase}"), 300).map_err(err)?;
+                if !ids.is_empty() {
+                    r.filter.only_ids = ids;
+                    r.filter.text.clear();
+                    r.chips.retain(|c| c.kind != "text");
+                    r.chips.push(crate::search::Chip { kind: "content", label: phrase });
+                }
+            }
+        }
+    }
+    Ok(r)
+}
+
+#[tauri::command]
+pub fn tags_status(state: State<AppState>) -> CmdResult<crate::tagging::Status> {
+    crate::tagging::status(&state.reader.lock().unwrap(), state.db_path.parent().unwrap_or(std::path::Path::new("."))).map_err(err)
+}
+
+#[tauri::command]
+pub fn tags_set_auto(on: bool, state: State<AppState>) -> CmdResult<()> {
+    db::set_setting(&state.reader.lock().unwrap(), "tags_auto", if on { "1" } else { "0" }).map_err(err)
+}
+
+#[tauri::command]
+pub fn tags_install(app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
+    let data = state.db_path.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
+    let work: Work = Box::new(move |_conn, _lib, cancel, progress| {
+        let cancelled = crate::tagging::install(&data, cancel, progress)?;
+        Ok((serde_json::json!({}), cancelled))
+    });
+    start_job(app, &state, "tags_install", serde_json::json!({}), false, work)
+}
+
+#[tauri::command]
+pub fn tags_scan(app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
+    start_job(app, &state, "tag_scan", serde_json::json!({}), false, tag_scan_work(state.db_path.parent().unwrap_or(std::path::Path::new(".")).to_path_buf()))
+}
+
+fn tag_scan_work(data: PathBuf) -> Work {
+    Box::new(move |conn, library, cancel, progress| {
+        let s = crate::tagging::scan(conn, library, &data, cancel, progress)?;
+        Ok((serde_json::to_value(&s)?, s.cancelled))
+    })
 }
 
 #[tauri::command]
@@ -412,6 +462,7 @@ fn start_job(app: AppHandle, state: &AppState, kind: &'static str, payload: serd
     let mut conn = db::open(&state.db_path).map_err(err)?;
     let progress_conn = db::open_reader(&state.db_path).map_err(err)?; // separate handle so the callback can record progress
     let level = db::get_setting(&conn, "dup_sensitivity").ok().flatten().unwrap_or_else(|| "normal".into());
+    let state_db = state.db_path.clone();
     let id = new_job(&conn, kind, payload).map_err(err)?;
     let cancel = Arc::new(AtomicBool::new(false));
     *running = Some((id, cancel.clone()));
@@ -426,10 +477,18 @@ fn start_job(app: AppHandle, state: &AppState, kind: &'static str, payload: serd
             }
             // new photos are checked for faces too, if the user has agreed to face scanning and has not switched it off
             let on = |k: &str, default: bool| db::get_setting(&conn, k).ok().flatten().map(|v| v == "1").unwrap_or(default);
+            let data = state_db.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
+            let tags_on = crate::clip::installed(&data) && on("tags_auto", true);
             if on("faces_consent", false) && on("faces_auto", true) && !on("faces_paused", false) && !cancel.load(Ordering::Relaxed) {
                 if let Ok(id3) = new_job(&conn, "face_scan", serde_json::json!({ "after": kind })) {
                     *app.state::<AppState>().running.lock().unwrap() = Some((id3, cancel.clone()));
                     run_job(&app, &mut conn, &progress_conn, &library, id3, "face_scan", &cancel, face_scan_work());
+                }
+            }
+            if tags_on && !cancel.load(Ordering::Relaxed) {
+                if let Ok(id4) = new_job(&conn, "tag_scan", serde_json::json!({ "after": kind })) {
+                    *app.state::<AppState>().running.lock().unwrap() = Some((id4, cancel.clone()));
+                    run_job(&app, &mut conn, &progress_conn, &library, id4, "tag_scan", &cancel, tag_scan_work(data));
                 }
             }
         }

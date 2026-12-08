@@ -36,6 +36,8 @@ impl serde::Serialize for Filter {
         if !self.person_ids.is_empty() { m.serialize_entry("personIds", &self.person_ids)?; }
         if let Some(v) = self.year { m.serialize_entry("year", &v)?; }
         if let Some(v) = self.month { m.serialize_entry("month", &v)?; }
+        if !self.tags.is_empty() { m.serialize_entry("tags", &self.tags)?; }
+        if !self.only_ids.is_empty() { m.serialize_entry("onlyIds", &self.only_ids)?; }
         if let Some(v) = &self.bbox { m.serialize_entry("bbox", v)?; }
         if let Some(v) = self.day { m.serialize_entry("day", &v)?; }
         if let Some(v) = &self.place { m.serialize_entry("place", v)?; }
@@ -126,6 +128,14 @@ pub fn interpret(conn: &Connection, query: &str) -> Result<Interpretation> {
             }
             let _ = label;
         }
+        if let Some(tag) = crate::tagging::tag_for_word(&words[i]) {
+            if !f.tags.iter().any(|t| t == tag) {
+                f.tags.push(tag.to_string());
+                chips.push(Chip { kind: "tag", label: tag[..1].to_uppercase() + &tag[1..] });
+                i += 1;
+                continue 'next;
+            }
+        }
         f.text.push(words[i].clone());
         chips.push(Chip { kind: "text", label: words[i].clone() });
         i += 1;
@@ -148,7 +158,7 @@ mod tests {
             c.execute("INSERT INTO assets (kind, path, size_bytes, content_hash, taken_at_utc, taken_at_source, imported_at, place, region, country) VALUES ('photo', ?1, 1, randomblob(8), ?2, 'exif', 1, ?3, NULL, ?4)", params![path, t, place, place.map(|_| "Austria")]).unwrap();
             c.last_insert_rowid()
         };
-        let a = ins(&c, "2019/07/IMG-sunset.jpg", 1_562_000_000, Some("Salzburg")); // July 2019
+        let a = ins(&c, "2019/07/IMG-promenade.jpg", 1_562_000_000, Some("Salzburg")); // July 2019
         let b = ins(&c, "2019/12/IMG-1.jpg", 1_575_200_000, Some("Salzburg")); // Dec 2019
         let d = ins(&c, "2020/07/IMG-2.jpg", 1_593_600_000, None);
         for (asset, who) in [(a, 1), (b, 1), (d, 2)] {
@@ -166,8 +176,8 @@ mod tests {
         assert_eq!(ids("2019"), [a, b]);
         assert_eq!(ids("Nora Huber"), [a, b]); // full name
         assert_eq!(ids("alex"), [d]);
-        assert_eq!(ids("sunset"), [a], "unmatched words search file names");
-        assert_eq!(ids("salzburg sunset"), [a]);
+        assert_eq!(ids("promenade"), [a], "unmatched words search file names");
+        assert_eq!(ids("salzburg promenade"), [a]);
         assert_eq!(ids("nobody"), Vec::<i64>::new());
         assert_eq!(interpret(&c, "videos hiking").unwrap().chips.iter().map(|c| c.kind).collect::<Vec<_>>(), ["kind", "chat"]);
     }

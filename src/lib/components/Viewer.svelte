@@ -139,6 +139,10 @@
         <h4 class="up" style="margin:20px 0 8px">Trip</h4>
         <a class="t12 triplink" href="/trips/{detail.trip.id}" onclick={onclose}>{detail.trip.name}</a>
       {/if}
+      {#if detail?.tags?.length}
+        <h4 class="up" style="margin:20px 0 8px">Looks like</h4>
+        <div class="fx g4" style="flex-wrap:wrap">{#each detail.tags as t (t)}<a class="chip" href="/search?q={t}" onclick={onclose}>{t}</a>{/each}</div>
+      {/if}
       {#if detail?.people?.length}
         <h4 class="up" style="margin:20px 0 8px">People</h4>
         <div class="fx wrap g8">

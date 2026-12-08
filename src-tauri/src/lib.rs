@@ -1,5 +1,7 @@
 mod backup;
 mod albums;
+mod clip;
+mod tagging;
 mod export;
 mod health;
 mod media_class;
@@ -81,6 +83,10 @@ pub fn run() {
             commands::media_class_set,
             commands::cleanup_overview,
             commands::on_this_day,
+            commands::tags_status,
+            commands::tags_set_auto,
+            commands::tags_install,
+            commands::tags_scan,
             commands::albums_list,
             commands::album_get,
             commands::album_create,

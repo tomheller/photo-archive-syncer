@@ -42,6 +42,10 @@ pub struct Filter {
     pub hide_inferred: bool,
     /// Only items this person appears in (see `faces`).
     pub person_id: Option<i64>,
+    /// Items with all of these automatic tags.
+    pub tags: Vec<String>,
+    /// Only these items (content search results).
+    pub only_ids: Vec<i64>,
     /// Only items in this album.
     pub album_id: Option<i64>,
     /// Only items seen in this chat.
@@ -125,6 +129,13 @@ impl Filter {
         }
         if let Some(person) = self.person_id {
             sql.push_str(&format!(" AND EXISTS (SELECT 1 FROM faces pf WHERE pf.asset_id = assets.id AND pf.person_id = {person})"));
+        }
+        for t in &self.tags {
+            sql.push_str(" AND EXISTS (SELECT 1 FROM asset_tags tg WHERE tg.asset_id = assets.id AND tg.tag = ?)");
+            args.push(Value::Text(t.clone()));
+        }
+        if !self.only_ids.is_empty() {
+            sql.push_str(&format!(" AND assets.id IN ({})", self.only_ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",")));
         }
         if let Some(al) = self.album_id {
             sql.push_str(&format!(" AND EXISTS (SELECT 1 FROM album_assets aa WHERE aa.asset_id = assets.id AND aa.album_id = {al})"));
@@ -368,6 +379,8 @@ pub struct Detail {
     pub people: Vec<PersonInPhoto>,
     /// "gif" | "sticker" | "screenshot" | "meme"; none for an ordinary photo or video.
     pub media_class: Option<String>,
+    /// Automatic tags (see `tagging`), most likely first.
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -395,7 +408,7 @@ pub fn get_detail(conn: &Connection, id: i64) -> Result<Detail> {
                 id: r.get(0)?, kind: r.get(1)?, path: r.get(2)?, size_bytes: r.get(3)?, width: r.get(4)?, height: r.get(5)?,
                 duration_ms: r.get(6)?, taken_at_utc: r.get(7)?, utc_offset_min: r.get(8)?, taken_at_source: r.get(9)?,
                 lat: r.get(10)?, lon: r.get(11)?, camera_make: r.get(12)?, camera_model: r.get(13)?,
-                favorite: r.get::<_, i64>(14)? != 0, occurrences: vec![], trip: None, people: vec![], media_class: r.get(15)?,
+                favorite: r.get::<_, i64>(14)? != 0, occurrences: vec![], trip: None, people: vec![], media_class: r.get(15)?, tags: vec![],
             })
         },
     )?;
@@ -408,6 +421,7 @@ pub fn get_detail(conn: &Connection, id: i64) -> Result<Detail> {
         .collect::<rusqlite::Result<_>>()?;
     d.trip = crate::geo::trip_of(conn, id)?.map(|(id, name)| TripRef { id, name });
     d.people = crate::faces::people_in(conn, id)?;
+    d.tags = conn.prepare("SELECT tag FROM asset_tags WHERE asset_id = ?1 ORDER BY score DESC")?.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     Ok(d)
 }
 

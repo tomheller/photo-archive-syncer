@@ -33,7 +33,7 @@ const listen = <T>(name: string, cb: (e: { payload: T }) => void): Promise<Unlis
 export type Granularity = 'year' | 'month' | 'day';
 export type Filter = {
   favoritesOnly?: boolean; kind?: 'photo' | 'video'; hasLocation?: boolean;
-  trashed?: boolean; hideWhatsapp?: boolean; hideGraphics?: boolean; cleanup?: string; personIds?: number[]; year?: number; month?: number; day?: number; albumId?: number; bbox?: [number, number, number, number]; place?: string; text?: string[]; sourceId?: number; stackDuplicates?: boolean;
+  trashed?: boolean; hideWhatsapp?: boolean; hideGraphics?: boolean; cleanup?: string; personIds?: number[]; year?: number; month?: number; day?: number; tags?: string[]; onlyIds?: number[]; albumId?: number; bbox?: [number, number, number, number]; place?: string; text?: string[]; sourceId?: number; stackDuplicates?: boolean;
   tripId?: number; hideInferred?: boolean; personId?: number; chatId?: number; unsorted?: boolean; direction?: 'sent' | 'received'; phoneId?: number;
 };
 export type SourceInfo = { id: number; kind: string; name: string; owner: string | null; items: number };
@@ -60,6 +60,7 @@ export type Detail = {
   occurrences: { sourceKind: string; sourceName: string; sourcePath: string; chat?: string | null; whatsapp?: boolean; direction?: 'sent' | 'received' | null; owner?: string | null }[];
   trip?: { id: number; name: string } | null;
   people?: { id: number; name: string | null; face: FaceRef }[];
+  tags?: string[];
   mediaClass?: 'gif' | 'sticker' | 'screenshot' | 'meme' | null;
 };
 export type Summary = {
@@ -69,11 +70,12 @@ export type Summary = {
 export type FaceScanSummary = { scanned: number; faces: number; people: number };
 export type HealthProblem = { id: number; path: string; problem: 'missing' | 'changed' | 'unreadable' };
 export type HealthReport = { checked: number; bytes: number; missing: number; changed: number; unreadable: number; thumbsMissing: number; at: number; problems: HealthProblem[]; cancelled: boolean };
+export type TagsStatus = { installed: boolean; embedded: number; total: number; dir: string; auto: boolean };
 export type ExportSummary = { files: number; bytes: number; missing: number; path: string };
 export type ScanSummary = { hashed: number; groups: number; exact: number; very: number; similar: number; reclaimableBytes: number; cancelled: boolean };
 export type JobEvent = {
   id: number; kind: 'import_folder' | 'dup_scan' | 'device_sync' | 'takeout_import' | string; state: 'running' | 'done' | 'failed' | 'cancelled';
-  done: number; total: number; summary: (Summary & ScanSummary & FaceScanSummary & ExportSummary & HealthReport) | null; error: string | null;
+  done: number; total: number; summary: (Summary & ScanSummary & FaceScanSummary & ExportSummary & HealthReport & { tagged: number }) | null; error: string | null;
 };
 
 export type TripCard = {
@@ -258,7 +260,7 @@ export const webStatus = () => invoke<WebStatus>('web_status');
 export const webSet = (enabled: boolean, port?: number) => invoke<WebStatus>('web_set', { enabled, port: port ?? null });
 export type CleanupKind = { kind: 'screenshots' | 'memes' | 'animated' | 'black' | 'small'; count: number; bytes: number; sample: number[] };
 export const cleanupOverview = () => invoke<CleanupKind[]>('cleanup_overview');
-export type SearchChip = { kind: 'person' | 'place' | 'chat' | 'trip' | 'year' | 'month' | 'kind' | 'favorites' | 'text'; label: string };
+export type SearchChip = { kind: 'person' | 'place' | 'chat' | 'trip' | 'year' | 'month' | 'kind' | 'favorites' | 'text' | 'tag' | 'content'; label: string };
 export type Interpretation = { filter: Filter; chips: SearchChip[] };
 export const searchInterpret = (query: string) => invoke<Interpretation>('search_interpret', { query });
 export type Memory = { year: number; count: number; sample: number[] };
@@ -294,3 +296,7 @@ export const albumDelete = (id: number) => invoke<void>('album_delete', { id });
 export const albumAdd = (id: number, ids: number[]) => invoke<number>('album_add', { id, ids });
 export const albumRemove = (id: number, ids: number[]) => invoke<number>('album_remove', { id, ids });
 export const albumSetCover = (id: number, assetId: number) => invoke<void>('album_set_cover', { id, assetId });
+export const tagsStatus = () => invoke<TagsStatus>('tags_status');
+export const tagsSetAuto = (on: boolean) => invoke<void>('tags_set_auto', { on });
+export const tagsInstall = () => invoke<number>('tags_install');
+export const tagsScan = () => invoke<number>('tags_scan');
