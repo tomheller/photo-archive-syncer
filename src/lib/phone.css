@@ -1,0 +1,69 @@
+/* Phones and other narrow screens (the web version in a mobile browser), plus touch input in general.
+   Loaded after pas.css and pas-additions.css. Desktop is untouched: everything is inside a media query. */
+
+/* ---- touch: bigger targets, no hover-only controls ---- */
+@media (pointer: coarse) {
+  .btn { height: 40px; min-width: 40px; }
+  .btn.icon { width: 40px; }
+  .btn.sm { height: 34px; }
+  .btn.icon.sm { width: 34px; }
+  .seg { height: 40px; }
+  .seg button { padding: 0 16px; }
+  .chip { height: 34px; padding: 0 14px; }
+  .inp { height: 40px; font-size: 16px; } /* 16px stops iOS zooming into the field */
+  input, select, textarea { font-size: 16px; }
+  .sw { width: 44px; height: 26px; }
+  .pcard .nbtn { opacity: 1; }
+  .tile .tr, .tile .tl { opacity: 1; }
+  .peek { display: none; }
+  .rng { height: 28px; }
+  .app { -webkit-tap-highlight-color: transparent; }
+  .tile, .pcard, .fcell, .drow, .nav { -webkit-touch-callout: none; user-select: none; }
+}
+
+@media (max-width: 760px) {
+  .app { height: 100dvh; flex-direction: column; }
+  /* navigation moves to a bar at the bottom */
+  .side, .side.c { order: 2; width: 100%; height: calc(56px + env(safe-area-inset-bottom)); padding: 0 4px env(safe-area-inset-bottom); flex-direction: row; align-items: stretch; gap: 0; border-right: 0; border-top: 1px solid var(--border); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  .side::-webkit-scrollbar { display: none; }
+  .side .brand, .side .sep, .side .foot, .side .glab, .side .nav.sub { display: none; }
+  .side .nav, .side.c .nav { flex: 1 0 46px; width: auto; min-width: 46px; height: 56px; padding: 0; justify-content: center; border-radius: 0; }
+  .side .nav span { display: none; }
+  .side .nav.on { background: var(--surface-2); box-shadow: inset 0 2px 0 var(--accent); }
+  .main { order: 1; min-height: 0; }
+
+  /* header: one scrollable row, nothing wraps */
+  .top { height: 52px; padding: 0 8px 0 12px; gap: 8px; overflow-x: auto; scrollbar-width: none; }
+  .top::-webkit-scrollbar { display: none; }
+  .top > * { flex-shrink: 0; }
+  .top .ttl { flex-shrink: 1; min-width: 0; overflow: hidden; }
+  .top .ttl .dim, .top .crumb, .top .ttl .faint { display: none; }
+  .top .h20 { font-size: 17px; }
+  .top .grow { flex: 1 0 0; min-width: 0; }
+  .top label[title="Tile size"] { display: none; }
+
+  /* floating things stay inside the screen */
+  .dlg { width: calc(100vw - 24px) !important; max-width: 480px; max-height: 88dvh; overflow-y: auto; }
+  .pop { max-width: calc(100vw - 16px); }
+  .pop[aria-label="Filter"] { position: fixed !important; left: 8px !important; right: 8px !important; top: 56px !important; width: auto !important; max-height: 70dvh; overflow-y: auto; }
+  .tray { left: 8px; right: 8px; bottom: 8px; width: auto !important; border-radius: 16px; height: auto; }
+  .selbar { max-width: calc(100vw - 16px); overflow-x: auto; bottom: 12px; }
+
+  /* the main pages */
+  .phero { flex-wrap: wrap; gap: 14px !important; padding: 14px 12px 4px !important; }
+  .phero .spark { display: none; }
+  .fbar { padding: 8px 12px 0 !important; }
+  .nm-in { min-width: 0 !important; width: 100%; }
+
+  /* page padding and grids that were sized for a desktop window */
+  .sscroll, .cscroll, .tscroll, .dscroll, .pscroll { padding-left: 12px !important; padding-right: 12px !important; }
+  .dgrid { grid-template-columns: minmax(0, 1fr) !important; }
+  .pgrid { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)) !important; gap: 8px !important; }
+  .pscroll { padding-bottom: 120px !important; }
+  /* Review dates: the list above, the photo below */
+  .two { grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: minmax(0, 40%) minmax(0, 60%); }
+  .two .left { border-right: 0; border-bottom: 1px solid var(--border); }
+  .two .right { padding: 12px !important; }
+  .two .big { height: 36dvh !important; }
+  .datepop { position: fixed !important; left: 12px !important; right: 12px !important; top: auto !important; bottom: 72px !important; width: auto !important; transform: none !important; }
+}

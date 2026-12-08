@@ -57,6 +57,8 @@ pub struct WebStatus {
     pub port: u16,
     /// Addresses to type into a phone's browser.
     pub urls: Vec<String>,
+    /// The first address as a QR code (SVG, dark on white so any phone camera reads it).
+    pub qr: Option<String>,
     pub error: Option<String>,
 }
 
@@ -78,7 +80,8 @@ fn status(app: &AppHandle) -> WebStatus {
     let enabled = w.running.lock().unwrap().is_some();
     let urls = if enabled { lan_ip().map(|ip| vec![format!("http://{ip}:{port}")]).unwrap_or_default() } else { vec![] };
     let error = w.error.lock().unwrap().clone();
-    WebStatus { enabled, port, urls, error }
+    let qr = urls.first().and_then(|u| qrcode::QrCode::new(u.as_bytes()).ok()).map(|c| c.render::<qrcode::render::svg::Color>().min_dimensions(176, 176).quiet_zone(true).dark_color(qrcode::render::svg::Color("#000000")).light_color(qrcode::render::svg::Color("#ffffff")).build());
+    WebStatus { enabled, port, urls, qr, error }
 }
 
 /// Start at launch if it was left on.

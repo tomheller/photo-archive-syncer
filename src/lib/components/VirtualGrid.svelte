@@ -3,6 +3,7 @@
   import Tile from './Tile.svelte';
   import Scrubber from './Scrubber.svelte';
   import { library } from '#lib/library.svelte';
+  import { ui } from '#lib/ui.svelte';
   import { buildLayout, visibleRuns, sectionAt, itemRect, anchorIndexAt, moveFocus } from '#lib/grid';
   import { sectionLabel, countLabel } from '#lib/format';
   import type { Granularity } from '#lib/api';
@@ -25,7 +26,8 @@
   };
   let { zoom, cols, selected, focusIndex = $bindable(0), showWa = true, selectMode = false, onopen, ontoggle, onfavorite, onstack, labelFor, onescape, ondelete }: Props = $props();
 
-  const SIDE_L = 20, SIDE_R = 52; // left gutter; right gutter holds the scrubber
+  // left gutter; right gutter holds the scrubber
+  const SIDE_L = $derived(ui.phone ? 6 : 20), SIDE_R = $derived(ui.phone ? 34 : 52);
   let scroller: HTMLDivElement;
   let cw = $state(0);
   let viewH = $state(0);
@@ -124,7 +126,22 @@
   }
 
   // One delegated handler instead of three listeners per tile.
+  // Touch: press and hold selects, like in a phone gallery. The tap that ends the hold must not also open the photo.
+  let hold: { timer: ReturnType<typeof setTimeout>; x: number; y: number } | null = null;
+  let held = false;
+  function cancelHold() { if (hold) clearTimeout(hold.timer); hold = null; }
+  function onpointerdown(e: PointerEvent) {
+    held = false;
+    if (e.pointerType !== 'touch') return;
+    const tile = (e.target as HTMLElement).closest<HTMLElement>('[data-i]');
+    const it = tile ? library.item(Number(tile.dataset.i)) : undefined;
+    if (!it) return;
+    cancelHold();
+    hold = { x: e.clientX, y: e.clientY, timer: setTimeout(() => { held = true; hold = null; navigator.vibrate?.(12); ontoggle(it.id); }, 450) };
+  }
+  function onpointermove(e: PointerEvent) { if (hold && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > 8) cancelHold(); }
   function onclick(e: MouseEvent) {
+    if (held) { held = false; return; }
     const tile = (e.target as HTMLElement).closest<HTMLElement>('[data-i]');
     if (!tile) return;
     const index = Number(tile.dataset.i);
@@ -148,6 +165,11 @@
     {onscroll}
     {onkeydown}
     {onclick}
+    {onpointerdown}
+    {onpointermove}
+    onpointerup={cancelHold}
+    onpointercancel={cancelHold}
+    oncontextmenu={(e) => { if ((e as unknown as PointerEvent).pointerType === 'touch') e.preventDefault(); }}
     tabindex="0"
     role="grid"
     aria-label="Photos and videos"

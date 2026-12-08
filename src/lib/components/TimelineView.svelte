@@ -39,7 +39,8 @@
   ];
   // Tile size slider (1 large .. 5 small) → columns; denser for Year, larger for Day.
   const base: Record<Zoom, number> = { year: 14, month: 10, day: 6 };
-  const cols = $derived(Math.max(3, base[zoomLevel] + (ui.tileSize - 3) * 2));
+  const phoneBase: Record<Zoom, number> = { year: 6, month: 3, day: 2 };
+  const cols = $derived(ui.phone ? phoneBase[zoomLevel] : Math.max(3, base[zoomLevel] + (ui.tileSize - 3) * 2));
   const n = (v: number) => v.toLocaleString('en');
   const plural = (c: number, one: string) => `${n(c)} ${one}${c === 1 ? '' : 's'}`;
 

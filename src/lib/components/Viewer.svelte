@@ -44,6 +44,16 @@
     getDetail(id).then((d) => { if (item?.id === id) detail = d; }, () => {});
   });
 
+  // Swipe sideways for the next or previous item; swipe down closes.
+  let swipe: { x: number; y: number } | null = null;
+  function swipeStart(e: PointerEvent) { swipe = e.pointerType === 'touch' ? { x: e.clientX, y: e.clientY } : null; }
+  function swipeEnd(e: PointerEvent) {
+    if (!swipe) return;
+    const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
+    swipe = null;
+    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) go(dx < 0 ? 1 : -1);
+    else if (dy > 110 && dy > Math.abs(dx) * 1.5 && !infoOpen) onclose();
+  }
   function wake() {
     chromeVisible = true;
     clearTimeout(idle);
@@ -95,7 +105,7 @@
     </a>
   {/if}
 
-  <div class="stage" class:withinfo={infoOpen}>
+  <div class="stage" class:withinfo={infoOpen} onpointerdown={swipeStart} onpointerup={swipeEnd} onpointercancel={() => (swipe = null)} role="presentation">
     <button class="nav l" onclick={() => go(-1)} disabled={index <= 0} aria-label="Previous"><svg class="i l" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg></button>
     {#if !item}
       <span class="spin"></span>
@@ -185,6 +195,16 @@
   .btn { height: 32px; min-width: 32px; padding: 0 8px; gap: 6px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; border: 1px solid transparent; background: none; color: inherit; cursor: pointer; }
   .btn:hover { background: rgba(255,255,255,.1); } .btn.on { background: var(--accent-soft); border-color: var(--accent); }
   @media (prefers-reduced-motion: reduce) { .info { animation: none; } }
+  .stage { touch-action: pan-y; }
+  @media (max-width: 760px) {
+    .vbar { padding: 8px 8px 8px 4px; gap: 2px; }
+    .stage.withinfo { margin-right: 0; }
+    .nav { display: none; } /* swipe instead */
+    .info { top: auto; left: 0; right: 0; bottom: 0; width: auto; max-height: 62dvh; padding: 18px 16px calc(20px + env(safe-area-inset-bottom)); border-left: 0; border-top: 1px solid #2c2c2f; border-radius: 16px 16px 0 0; animation: rise 200ms ease-out; }
+    .dupbar { max-width: calc(100vw - 24px); top: 52px; }
+    .dupbar span:nth-child(2) { display: none; }
+  }
+  @keyframes rise { from { transform: translateY(24px); opacity: 0; } }
   .nameface { display: flex; align-items: center; gap: 6px; width: 100%; }
   .nf { flex: 1; min-width: 0; height: 28px; padding: 0 8px; border-radius: 6px; background: var(--surface-2); border: 1px solid var(--border); color: inherit; font: inherit; font-size: 12px; }
   .nf:focus { outline: none; border-color: var(--accent); }

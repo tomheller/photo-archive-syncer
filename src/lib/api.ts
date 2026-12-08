@@ -250,6 +250,6 @@ export async function pickFolder(): Promise<string | null> {
 }
 export const mediaClassSet = (ids: number[], cls: string | null) => invoke<void>('media_class_set', { ids, class: cls });
 
-export type WebStatus = { enabled: boolean; port: number; urls: string[]; error: string | null };
+export type WebStatus = { enabled: boolean; port: number; urls: string[]; qr: string | null; error: string | null };
 export const webStatus = () => invoke<WebStatus>('web_status');
 export const webSet = (enabled: boolean, port?: number) => invoke<WebStatus>('web_set', { enabled, port: port ?? null });

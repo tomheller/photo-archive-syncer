@@ -13,6 +13,8 @@ function initialTheme(): Theme {
 class UiState {
   theme = $state<Theme>(initialTheme());
   sidebarCollapsed = $state(false);
+  /** A narrow screen (phone): the layout changes in phone.css, and a few behaviours here (tile counts, gutters). */
+  phone = $state(typeof matchMedia !== 'undefined' && matchMedia('(max-width: 760px)').matches);
   zoom = $state<Zoom>('month');
   tileSize = $state(3);
   /** Timeline filters (Favorites/Trash views layer their own on top). */

@@ -92,6 +92,9 @@
           {#if web?.enabled}
             <div class="row"><span class="dim t12">Open on your phone</span><span class="fx ai g8">{#each web.urls as u (u)}<code>{u}</code><button class="btn sm" onclick={() => copyUrl(u)}>Copy</button>{:else}<span class="dim t12">No network address found. Is this computer on Wi-Fi?</span>{/each}</span></div>
           {/if}
+          {#if web?.enabled && web.qr}
+            <div class="row" style="align-items:flex-start"><span class="dim t12" style="max-width:34ch">Point a phone camera at this code to open the library. The phone has to be on the same Wi-Fi.</span><span class="qr" aria-label="QR code for {web.urls[0]}">{@html web.qr}</span></div>
+          {/if}
           {#if web?.error}<div class="row"><span class="t12" style="color:var(--danger)">{web.error}</span></div>{/if}
         </div>
       </section>
@@ -155,6 +158,8 @@
 {/if}
 
 <style>
+  .qr { display: block; width: 176px; height: 176px; border-radius: 8px; overflow: hidden; flex: none; }
+  .qr :global(svg) { width: 100%; height: 100%; display: block; }
   .build { margin-top: 24px; }
   .bk { display: grid; grid-template-columns: 56px 1fr; gap: 2px 12px; margin: 6px 0 0; }
   .bk dd { margin: 0; }

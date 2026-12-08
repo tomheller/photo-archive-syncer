@@ -2,6 +2,7 @@
   import '#lib/tokens.css';
   import '#lib/pas.css';
   import '#lib/pas-additions.css';
+  import '#lib/phone.css';
   import Sidebar from '#lib/components/Sidebar.svelte';
   import JobTray from '#lib/components/JobTray.svelte';
   import Toasts from '#lib/components/Toasts.svelte';
@@ -18,7 +19,7 @@
   let { children } = $props();
 </script>
 
-<svelte:window onresize={() => (ui.sidebarCollapsed = innerWidth < 1200)} onload={() => (ui.sidebarCollapsed = innerWidth < 1200)} />
+<svelte:window onresize={() => { ui.sidebarCollapsed = innerWidth < 1200; ui.phone = innerWidth <= 760; }} onload={() => { ui.sidebarCollapsed = innerWidth < 1200; ui.phone = innerWidth <= 760; }} />
 
 <div class="app" data-theme={ui.theme}>
   <Sidebar />
