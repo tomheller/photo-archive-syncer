@@ -60,6 +60,9 @@ export function dateRange(startUtc: number, endUtc: number, off = 0): string {
 
 /** Trip day heading: "Day 2 · Tue 5 Mar · Sintra". `first` is the trip's first local day, YYYY-MM-DD. */
 export function tripDayLabel(key: string, first: string, place?: string | null): string {
+  // Not a calendar day (e.g. the undated group): show it as it is rather than failing.
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return key || 'No date';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(first)) first = key;
   const t = (k: string) => { const [y, m, d] = k.split('-').map(Number); return Date.UTC(y, m - 1, d); };
   const n = Math.round((t(key) - t(first)) / 86_400_000) + 1;
   const [y, m, d] = key.split('-').map(Number);

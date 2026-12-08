@@ -19,6 +19,9 @@ describe('tripDayLabel', () => {
   it('numbers days from the first one and adds the place', () => {
     expect(tripDayLabel('2024-03-04', '2024-03-04', 'Lisbon')).toBe('Day 1 · Mon 4 Mar · Lisbon');
     expect(tripDayLabel('2024-03-06', '2024-03-04')).toBe('Day 3 · Wed 6 Mar');
+    expect(tripDayLabel('undated', '2024-03-04')).toBe('undated');
+    expect(tripDayLabel('', '2024-03-04')).toBe('No date');
+    expect(tripDayLabel('2024-03-04', '')).toBe('Day 1 · Mon 4 Mar');
     expect(tripDayLabel('2024-03-01', '2024-02-28', 'X')).toBe('Day 3 · Fri 1 Mar · X'); // leap day in between
   });
 });
