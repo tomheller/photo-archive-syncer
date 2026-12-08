@@ -82,7 +82,7 @@ impl Filter {
             sql.push_str(" AND NOT (EXISTS (SELECT 1 FROM occurrences o WHERE o.asset_id = assets.id AND o.wa = 1) AND NOT EXISTS (SELECT 1 FROM occurrences o WHERE o.asset_id = assets.id AND o.wa = 0))");
         }
         for pid in &self.person_ids {
-            sql.push_str(&format!(" AND EXISTS (SELECT 1 FROM faces sf WHERE sf.asset_id = assets.id AND sf.person_id = {})", *pid));
+            sql.push_str(&format!(" AND assets.id IN (SELECT asset_id FROM faces WHERE person_id = {})", *pid));
         }
         if let Some(y) = self.year {
             sql.push_str(&format!(" AND strftime('%Y', taken_at_utc + utc_offset_min * 60, 'unixepoch') = '{:04}'", y.clamp(1800, 2999)));
@@ -128,7 +128,7 @@ impl Filter {
             sql.push_str(&format!(" AND EXISTS (SELECT 1 FROM trip_assets ta WHERE ta.asset_id = assets.id AND ta.trip_id = {trip}{inferred})"));
         }
         if let Some(person) = self.person_id {
-            sql.push_str(&format!(" AND EXISTS (SELECT 1 FROM faces pf WHERE pf.asset_id = assets.id AND pf.person_id = {person})"));
+            sql.push_str(&format!(" AND assets.id IN (SELECT asset_id FROM faces WHERE person_id = {person})"));
         }
         for t in &self.tags {
             sql.push_str(" AND EXISTS (SELECT 1 FROM asset_tags tg WHERE tg.asset_id = assets.id AND tg.tag = ?)");

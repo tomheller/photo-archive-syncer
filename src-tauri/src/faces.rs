@@ -570,18 +570,22 @@ pub struct SimilarPerson {
 /// The groups whose faces most resemble this person's: merge candidates.
 pub fn similar_people(conn: &Connection, id: i64, limit: usize) -> Result<Vec<SimilarPerson>> {
     let mut sums: Vec<(i64, Vec<f32>, usize)> = vec![];
+    let mut index: std::collections::HashMap<i64, usize> = Default::default();
     {
         let mut s = conn.prepare("SELECT f.person_id, f.embedding FROM faces f JOIN people p ON p.id = f.person_id WHERE p.hidden = 0")?;
         let mut rows = s.query([])?;
         while let Some(r) = rows.next()? {
             let (pid, blob): (i64, Vec<u8>) = (r.get(0)?, r.get(1)?);
             let e = from_blob(&blob);
-            match sums.iter_mut().find(|x| x.0 == pid) {
-                Some(x) => {
-                    x.1.iter_mut().zip(&e).for_each(|(a, b)| *a += b);
-                    x.2 += 1;
+            match index.get(&pid) {
+                Some(&i) => {
+                    sums[i].1.iter_mut().zip(&e).for_each(|(a, b)| *a += b);
+                    sums[i].2 += 1;
                 }
-                None => sums.push((pid, e, 1)),
+                None => {
+                    index.insert(pid, sums.len());
+                    sums.push((pid, e, 1));
+                }
             }
         }
     }
@@ -590,9 +594,15 @@ pub fn similar_people(conn: &Connection, id: i64, limit: usize) -> Result<Vec<Si
     scored.sort_by(|a, b| b.1.total_cmp(&a.1));
     let mut out = vec![];
     for (pid, sim) in scored.into_iter().take(limit) {
-        let d = get_person(conn, pid, 0, 0)?;
-        if d.card.faces > 0 {
-            out.push(SimilarPerson { card: d.card, sim });
+        // just the card: the full detail ranks every face of the group, far more than is needed here
+        let name: Option<String> = conn.query_row("SELECT name FROM people WHERE id = ?1", [pid], |r| r.get(0))?;
+        let (faces, photos): (i64, i64) = conn.query_row(
+            "SELECT count(*), count(DISTINCT f.asset_id) FROM faces f JOIN assets a ON a.id = f.asset_id AND a.trashed_at IS NULL WHERE f.person_id = ?1",
+            [pid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if faces > 0 {
+            out.push(SimilarPerson { card: card(conn, pid, name, faces, photos)?, sim });
         }
     }
     Ok(out)
