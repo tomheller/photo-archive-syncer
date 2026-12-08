@@ -1,6 +1,8 @@
 // Country outlines for the map backdrop: Natural Earth (public domain) via the world-atlas TopoJSON, shipped with
 // the app so the map works offline. 50 m is used zoomed out, 10 m once you get close.
-export type Land = { bbox: [number, number, number, number]; rings: Float32Array[] }[];
+// Each ring is a Path2D in lon/lat units, so panning and zooming is a canvas transform, not a loop over vertices.
+type Box = [number, number, number, number];
+export type Land = { bbox: Box; rings: { bbox: Box; path: Path2D }[] }[];
 
 type Topo = { transform: { scale: [number, number]; translate: [number, number] }; arcs: number[][][]; objects: { countries: { geometries: { type: string; arcs: any }[] } } };
 
@@ -20,12 +22,17 @@ function decode(t: Topo): Land {
   };
   return t.objects.countries.geometries.map((g) => {
     const polys: number[][][] = g.type === 'Polygon' ? [g.arcs] : g.type === 'MultiPolygon' ? g.arcs : [];
-    const rings: Float32Array[] = [];
-    const bbox: [number, number, number, number] = [180, 90, -180, -90];
+    const rings: Land[number]['rings'] = [];
+    const bbox: Box = [180, 90, -180, -90];
     for (const p of polys) for (const r of p) {
-      const pts = ring(r), f = new Float32Array(pts.length * 2);
-      pts.forEach(([x, y], i) => { f[i * 2] = x; f[i * 2 + 1] = y; bbox[0] = Math.min(bbox[0], x); bbox[1] = Math.min(bbox[1], y); bbox[2] = Math.max(bbox[2], x); bbox[3] = Math.max(bbox[3], y); });
-      rings.push(f);
+      const pts = ring(r), path = new Path2D(), b: Box = [180, 90, -180, -90];
+      pts.forEach(([x, y], i) => {
+        if (i) path.lineTo(x, y); else path.moveTo(x, y);
+        b[0] = Math.min(b[0], x); b[1] = Math.min(b[1], y); b[2] = Math.max(b[2], x); b[3] = Math.max(b[3], y);
+      });
+      path.closePath();
+      rings.push({ bbox: b, path });
+      bbox[0] = Math.min(bbox[0], b[0]); bbox[1] = Math.min(bbox[1], b[1]); bbox[2] = Math.max(bbox[2], b[2]); bbox[3] = Math.max(bbox[3], b[3]);
     }
     return { bbox, rings };
   });

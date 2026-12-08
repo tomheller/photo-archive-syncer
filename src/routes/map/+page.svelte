@@ -95,32 +95,32 @@
   // Outlines at 50 m zoomed out, 10 m once closer than ~0.05°/px.
   const res = $derived(dpp < 0.05 ? '10m' : '50m');
   $effect(() => { const r = res; void loadLand(r).then((l) => { if (r === res) land = l; }); });
+  let frame = 0;
   $effect(() => {
     const L = land, W = w, H = h, X = cx, Y = cy, D = dpp;
     if (!canvas) return;
-    const dr = window.devicePixelRatio || 1;
-    canvas.width = W * dr; canvas.height = H * dr;
-    const g = canvas.getContext('2d')!;
-    g.scale(dr, dr);
-    const css = getComputedStyle(canvas);
-    const edge = css.getPropertyValue('--border') || '#444';
-    g.fillStyle = edge; g.strokeStyle = edge;
-    g.lineWidth = 1; g.lineJoin = 'round';
-    const [w0, e0, s0, n0] = [X - (W / 2) * D, X + (W / 2) * D, Y - (H / 2) * D, Y + (H / 2) * D];
-    const step = Math.max(1, Math.floor(0.6 * D / 0.01)); // skip vertices closer than ~0.6 px
-    for (const c of L) {
-      if (c.bbox[2] < w0 || c.bbox[0] > e0 || c.bbox[3] < s0 || c.bbox[1] > n0) continue;
-      g.beginPath();
-      for (const r of c.rings) {
-        const n = r.length / 2;
-        for (let i = 0; i < n; i += i + step < n ? step : 1) {
-          const x = W / 2 + (r[i * 2] - X) / D, y = H / 2 - (r[i * 2 + 1] - Y) / D;
-          if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      const dr = window.devicePixelRatio || 1;
+      if (canvas.width !== Math.round(W * dr) || canvas.height !== Math.round(H * dr)) { canvas.width = Math.round(W * dr); canvas.height = Math.round(H * dr); }
+      const g = canvas.getContext('2d')!;
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.clearRect(0, 0, canvas.width, canvas.height);
+      // lon/lat → pixels as one transform; line width is in lon/lat units, hence × D.
+      g.setTransform(dr / D, 0, 0, -dr / D, dr * (W / 2 - X / D), dr * (H / 2 + Y / D));
+      const edge = getComputedStyle(canvas).getPropertyValue('--border') || '#444';
+      g.fillStyle = edge; g.strokeStyle = edge; g.lineWidth = D; g.lineJoin = 'round';
+      const [w0, e0, s0, n0] = [X - (W / 2) * D, X + (W / 2) * D, Y - (H / 2) * D, Y + (H / 2) * D];
+      for (const c of L) {
+        if (c.bbox[2] < w0 || c.bbox[0] > e0 || c.bbox[3] < s0 || c.bbox[1] > n0) continue;
+        for (const r of c.rings) {
+          const b = r.bbox;
+          if (b[2] < w0 || b[0] > e0 || b[3] < s0 || b[1] > n0) continue;
+          if ((b[2] - b[0]) < D && (b[3] - b[1]) < D) continue; // smaller than a pixel
+          g.globalAlpha = 0.3; g.fill(r.path); g.globalAlpha = 1; g.stroke(r.path);
         }
-        g.closePath();
       }
-      g.globalAlpha = 0.3; g.fill(); g.globalAlpha = 1; g.stroke();
-    }
+    });
   });
   const total = $derived(clusters.reduce((n, c) => n + c.count, 0));
   const biggest = $derived([...clusters].sort((a, b) => b.count - a.count).slice(0, 6));
