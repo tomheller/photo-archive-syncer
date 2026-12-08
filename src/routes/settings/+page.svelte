@@ -7,16 +7,24 @@
   import { people } from '#lib/people.svelte';
   import type { FaceStats } from '#lib/api';
   import { fmtBytes } from '#lib/format';
-  import { inTauri, settingsOverview, backupNow, setLibrary, pickFolder, type SettingsOverview } from '#lib/api';
+  import { inTauri, isWeb, webStatus, webSet, type WebStatus, settingsOverview, backupNow, setLibrary, pickFolder, type SettingsOverview } from '#lib/api';
   import { mockSettings, mockBackup } from '#lib/mock/settings';
 
   let o = $state<SettingsOverview | null>(null);
   let busy = $state(false);
   const load = async () => { o = await (inTauri ? settingsOverview() : mockSettings()); };
+  let web = $state<WebStatus | null>(null);
+  let webPort = $state(8787);
+  async function loadWeb() { if (inTauri && !isWeb) { web = await webStatus(); webPort = web.port; } }
+  async function toggleWeb() {
+    if (!web) return;
+    try { web = await webSet(!web.enabled, webPort); } catch (e) { toasts.show(String(e)); web = await webStatus(); }
+  }
+  async function copyUrl(u: string) { try { await navigator.clipboard.writeText(u); toasts.show('Address copied'); } catch { /* select it instead */ } }
   let fs = $state<FaceStats | null>(null);
   let confirmFaces = $state(false);
   const loadFaces = async () => { fs = await people.stats(); };
-  onMount(() => { void load(); void loadFaces(); });
+  onMount(() => { void load(); void loadFaces(); void loadWeb(); });
   async function opt(key: 'auto' | 'paused') {
     if (!fs) return;
     const v = !fs[key];
@@ -73,6 +81,21 @@
           {/each}
         </div>
       </section>
+
+      {#if inTauri && !isWeb}
+      <section>
+        <h2 class="h15">Web access</h2>
+        <div class="card">
+          <p class="dim t12">Open your library in a browser on this network, such as a phone on the home Wi-Fi. Anyone on the network can view it and make changes (favorites, trash, names), with no password, so only switch this on at home. It only works while this app is open.</p>
+          <div class="row"><span>Let other devices open the library</span><button class="sw" class:on={web?.enabled} role="switch" aria-checked={web?.enabled ?? false} aria-label="Web access" onclick={toggleWeb}></button></div>
+          <div class="row"><span>Port</span><input class="inp" type="number" min="1024" max="65535" bind:value={webPort} disabled={web?.enabled} style="width:90px" aria-label="Port" /></div>
+          {#if web?.enabled}
+            <div class="row"><span class="dim t12">Open on your phone</span><span class="fx ai g8">{#each web.urls as u (u)}<code>{u}</code><button class="btn sm" onclick={() => copyUrl(u)}>Copy</button>{:else}<span class="dim t12">No network address found. Is this computer on Wi-Fi?</span>{/each}</span></div>
+          {/if}
+          {#if web?.error}<div class="row"><span class="t12" style="color:var(--danger)">{web.error}</span></div>{/if}
+        </div>
+      </section>
+      {/if}
 
       <section>
         <h2 class="h15">Face recognition</h2>

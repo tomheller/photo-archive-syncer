@@ -33,7 +33,11 @@ flate2 = "1.1.11"
 zeroize = "1.9.2"
 tempfile = "3.27.0"
 tract-onnx = "0.23.11"
-
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+tokio = { version = "1", features = ["net", "sync", "time", "rt"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+rust-embed = { version = "8", features = ["mime-guess"] }
+mime_guess = "2"
 
 # `tauri dev` builds unoptimised. Image decoding, hashing and the face models are dependencies, and run
 # 10-30x slower that way. Optimise them (our own code stays quick to compile and debuggable).

@@ -1,0 +1,214 @@
+//! The same app in a browser on the local network: `http://<this computer>:<port>`.
+//!
+//! The page is the built frontend, embedded in the binary. It talks to the same Rust commands through
+//! `POST /api/invoke/<name>` (see web_dispatch.rs), gets progress through `GET /api/events` (server-sent events),
+//! and loads photos from `/media/<id>` and `/thumb/<size>/<id>`. There is no login: it is meant for a trusted home
+//! network and only runs while the switch in Settings is on and the app is open.
+
+use crate::commands::{self, AppState};
+use crate::{db, web_dispatch};
+use axum::body::Body;
+use axum::extract::{Path, State};
+use axum::http::{header, HeaderMap, StatusCode, Uri};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use rust_embed::RustEmbed;
+use serde::Serialize;
+use std::convert::Infallible;
+use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::sync::Mutex;
+use tauri::{AppHandle, Listener, Manager, State as TState};
+use tokio::sync::{broadcast, oneshot};
+use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::StreamExt;
+
+#[derive(RustEmbed)]
+#[folder = "../build"]
+#[allow_missing = true]
+struct Assets;
+
+pub const DEFAULT_PORT: u16 = 8787;
+const EVENTS: [&str; 3] = ["job-progress", "devices-changed", "takeout-changed"];
+
+struct Running {
+    stop: oneshot::Sender<()>,
+    listeners: Vec<tauri::EventId>,
+    port: u16,
+}
+
+#[derive(Default)]
+pub struct WebServer {
+    running: Mutex<Option<Running>>,
+    error: Mutex<Option<String>>,
+}
+
+#[derive(Clone)]
+struct Ctx {
+    app: AppHandle,
+    events: broadcast::Sender<(String, String)>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebStatus {
+    pub enabled: bool,
+    pub port: u16,
+    /// Addresses to type into a phone's browser.
+    pub urls: Vec<String>,
+    pub error: Option<String>,
+}
+
+/// This computer's address on the local network, found without sending anything: connecting a UDP socket only picks a route.
+fn lan_ip() -> Option<IpAddr> {
+    let s = UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("192.0.2.1:9").ok()?;
+    let ip = s.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+}
+
+fn setting(app: &AppHandle, key: &str) -> Option<String> {
+    db::get_setting(&app.state::<AppState>().reader.lock().unwrap(), key).ok().flatten()
+}
+
+fn status(app: &AppHandle) -> WebStatus {
+    let w = app.state::<WebServer>();
+    let port = w.running.lock().unwrap().as_ref().map(|r| r.port).or_else(|| setting(app, "web_port").and_then(|p| p.parse().ok())).unwrap_or(DEFAULT_PORT);
+    let enabled = w.running.lock().unwrap().is_some();
+    let urls = if enabled { lan_ip().map(|ip| vec![format!("http://{ip}:{port}")]).unwrap_or_default() } else { vec![] };
+    let error = w.error.lock().unwrap().clone();
+    WebStatus { enabled, port, urls, error }
+}
+
+/// Start at launch if it was left on.
+pub fn autostart(app: &AppHandle) {
+    if setting(app, "web_enabled").as_deref() == Some("1") {
+        let port = setting(app, "web_port").and_then(|p| p.parse().ok()).unwrap_or(DEFAULT_PORT);
+        if let Err(e) = start(app, port) {
+            *app.state::<WebServer>().error.lock().unwrap() = Some(e);
+        }
+    }
+}
+
+fn start(app: &AppHandle, port: u16) -> Result<(), String> {
+    let w = app.state::<WebServer>();
+    if w.running.lock().unwrap().is_some() {
+        return Ok(());
+    }
+    let listener = std::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port))).map_err(|e| format!("Port {port} is not available ({e}). Try another one."))?;
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let (tx, _) = broadcast::channel(64);
+    let listeners = EVENTS
+        .iter()
+        .map(|name| {
+            let (tx, name) = (tx.clone(), name.to_string());
+            app.listen_any(name.clone(), move |e| { let _ = tx.send((name.clone(), e.payload().to_string())); })
+        })
+        .collect();
+    let ctx = Ctx { app: app.clone(), events: tx };
+    let router = Router::new()
+        .route("/api/ping", get(|| async { "ok" }))
+        .route("/api/invoke/{name}", post(invoke))
+        .route("/api/events", get(events))
+        .route("/media/{id}", get(media))
+        .route("/thumb/{size}/{id}", get(thumb))
+        .fallback(static_file)
+        .with_state(ctx);
+    let (stop, stopped) = oneshot::channel();
+    tauri::async_runtime::spawn(async move {
+        let Ok(l) = tokio::net::TcpListener::from_std(listener) else { return };
+        let _ = axum::serve(l, router).with_graceful_shutdown(async { let _ = stopped.await; }).await;
+    });
+    *w.running.lock().unwrap() = Some(Running { stop, listeners, port });
+    *w.error.lock().unwrap() = None;
+    Ok(())
+}
+
+fn stop(app: &AppHandle) {
+    let w = app.state::<WebServer>();
+    let taken = w.running.lock().unwrap().take();
+    if let Some(r) = taken {
+        let _ = r.stop.send(());
+        for id in r.listeners { app.unlisten(id); }
+    }
+}
+
+#[tauri::command]
+pub fn web_status(app: AppHandle) -> WebStatus {
+    status(&app)
+}
+
+#[tauri::command]
+pub fn web_set(enabled: bool, port: Option<u16>, app: AppHandle, state: TState<AppState>) -> Result<WebStatus, String> {
+    let port = port.filter(|p| *p >= 1024).unwrap_or_else(|| status(&app).port);
+    {
+        let conn = state.reader.lock().unwrap();
+        db::set_setting(&conn, "web_port", &port.to_string()).map_err(|e| e.to_string())?;
+        db::set_setting(&conn, "web_enabled", if enabled { "1" } else { "0" }).map_err(|e| e.to_string())?;
+    }
+    stop(&app);
+    if enabled {
+        if let Err(e) = start(&app, port) {
+            *app.state::<WebServer>().error.lock().unwrap() = Some(e.clone());
+            let _ = db::set_setting(&state.reader.lock().unwrap(), "web_enabled", "0");
+            return Err(e);
+        }
+    }
+    Ok(status(&app))
+}
+
+async fn invoke(State(ctx): State<Ctx>, Path(name): Path<String>, body: axum::body::Bytes) -> Response {
+    // No body at all means no arguments.
+    let args = if body.is_empty() { serde_json::json!({}) } else { match serde_json::from_slice(&body) { Ok(v) => v, Err(e) => return (StatusCode::BAD_REQUEST, format!("bad arguments: {e}")).into_response() } };
+    match web_dispatch::dispatch(&ctx.app, &name, args).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
+}
+
+async fn events(State(ctx): State<Ctx>) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
+    let s = BroadcastStream::new(ctx.events.subscribe()).filter_map(|m| m.ok()).map(|(name, payload)| Ok(Event::default().event(name).data(payload)));
+    Sse::new(s).keep_alive(KeepAlive::default())
+}
+
+fn into_axum(r: tauri::http::Response<Vec<u8>>) -> Response {
+    let (parts, body) = r.into_parts();
+    Response::from_parts(parts, Body::from(body))
+}
+
+async fn media(State(ctx): State<Ctx>, Path(id): Path<String>, headers: HeaderMap) -> Response {
+    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).map(String::from);
+    let r = tauri::async_runtime::spawn_blocking(move || commands::media_response(&ctx.app, &id, range.as_deref())).await;
+    r.map(into_axum).unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn thumb(State(ctx): State<Ctx>, Path((size, id)): Path<(String, String)>) -> Response {
+    let r = tauri::async_runtime::spawn_blocking(move || commands::thumb_response(&ctx.app, &format!("{size}/{id}"))).await;
+    r.map(|r| { let mut r = into_axum(r); r.headers_mut().insert(header::CACHE_CONTROL, "public, max-age=86400".parse().unwrap()); r }).unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// The built frontend. Unknown paths without a file extension get the app shell, as in a single-page app.
+async fn static_file(uri: Uri) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    let path = if path.is_empty() { "index.html" } else { path };
+    let file = Assets::get(path);
+    let (file, name) = match file {
+        Some(f) => (f, path),
+        None if !path.rsplit('/').next().unwrap_or("").contains('.') => match Assets::get("index.html") { Some(f) => (f, "index.html"), None => return not_built() },
+        None => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let mime = mime_guess::from_path(name).first_or_octet_stream();
+    let mut data = file.data.into_owned();
+    if name.ends_with("index.html") {
+        // Tells the page it has a backend even though it is not inside the desktop window.
+        let html = String::from_utf8_lossy(&data).replacen("<head>", "<head><script>window.__PAS_WEB__=true</script>", 1);
+        data = html.into_bytes();
+    }
+    let cache = if name.starts_with("_app/immutable/") { "public, max-age=31536000, immutable" } else { "no-cache" };
+    ([(header::CONTENT_TYPE, mime.to_string()), (header::CACHE_CONTROL, cache.to_string())], data).into_response()
+}
+
+fn not_built() -> Response {
+    (StatusCode::SERVICE_UNAVAILABLE, "The web version has not been built into this copy of the app (run `npm run build` first).").into_response()
+}

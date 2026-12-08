@@ -20,7 +20,7 @@
   import { trips } from '#lib/trips';
   import { chats } from '#lib/chats';
   import { people } from '#lib/people.svelte';
-  import { inTauri, type Filter, type TripDetail, type ChatCard, type PersonDetail } from '#lib/api';
+  import { inTauri, isWeb, type Filter, type TripDetail, type ChatCard, type PersonDetail } from '#lib/api';
 
   // One component serves Library, Favorites, Trash and a single Trip: they are the same grid under different filters (plan 6.2).
   let { mode, tripId, chatId, personId }: { mode: 'library' | 'favorites' | 'trash' | 'trip' | 'chat' | 'person'; tripId?: number; chatId?: number; personId?: number } = $props();
@@ -389,7 +389,7 @@
     {#if trashView}
       <span class="dim t12">Items are removed after 30 days.</span>
       <button class="btn out-d" disabled={library.total === 0} onclick={() => askDelete(null)}>Empty Trash…</button>
-    {:else if inTauri && mode === 'library'}
+    {:else if inTauri && !isWeb && mode === 'library'}
       <button class="btn" onclick={() => jobs.importFolder()} disabled={jobs.current?.state === 'running'}>Import folder…</button>
     {/if}
     {#if chatView}
@@ -505,7 +505,7 @@
       {#if mode === 'library' && !ui.activeFilters}
         <!-- First run: the three ways in. -->
         <div class="start">
-          <button class="startcard" onclick={() => jobs.importFolder()} disabled={!inTauri}><Icon name="grid" size="xl" /><b>Import a folder</b><span class="dim t12">Photos and videos already on this computer. They are copied; the originals stay untouched.</span></button>
+          <button class="startcard" onclick={() => jobs.importFolder()} disabled={!inTauri || isWeb}><Icon name="grid" size="xl" /><b>Import a folder</b><span class="dim t12">Photos and videos already on this computer. They are copied; the originals stay untouched.</span></button>
           <a class="startcard" href="/devices"><Icon name="phone" size="xl" /><b>Sync a phone</b><span class="dim t12">Plug in an Android phone with USB debugging. Syncing is always manual.</span></a>
           <a class="startcard" href="/devices"><Icon name="map" size="xl" /><b>Google Photos</b><span class="dim t12">Bring in a Google Takeout export, with dates, places and favorites.</span></a>
         </div>

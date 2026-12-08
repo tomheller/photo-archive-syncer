@@ -1,5 +1,7 @@
 mod backup;
 mod media_class;
+mod web;
+mod web_dispatch;
 mod chats;
 mod crypt15;
 mod commands;
@@ -32,6 +34,8 @@ pub fn run() {
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             app.manage(commands::AppState::new(dir)?);
+            app.manage(web::WebServer::default());
+            web::autostart(app.handle());
             commands::watch_devices(app.handle().clone());
             commands::watch_inbox(app.handle().clone());
             {
@@ -68,6 +72,8 @@ pub fn run() {
             commands::dates_guessed,
             commands::faces_scan,
             commands::media_class_set,
+            web::web_status,
+            web::web_set,
             commands::people_list,
             commands::person_get,
             commands::person_rename,

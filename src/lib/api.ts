@@ -1,9 +1,34 @@
 // Thin wrapper over the Rust commands. In a plain browser (npm run dev) there is no backend: callers fall back to mock data.
-import { invoke } from '@tauri-apps/api/core';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { invoke as tauriInvoke } from '@tauri-apps/api/core';
+import { listen as tauriListen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 
-export const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+/** Served by the app's own web server to a browser on the network (the page is marked by the server). */
+export const isWeb = typeof window !== 'undefined' && (window as unknown as { __PAS_WEB__?: boolean }).__PAS_WEB__ === true;
+/** There is a real backend, in the desktop window or behind the web server; otherwise the pages show mock data. */
+export const inTauri = isWeb || (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window);
+
+async function invoke<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
+  if (!isWeb) return tauriInvoke<T>(cmd, args);
+  const r = await fetch(`/api/invoke/${cmd}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(args) });
+  if (!r.ok) throw await r.text(); // like the desktop IPC, which rejects with the message
+  return (await r.json()) as T;
+}
+
+// One shared stream of server events for the web version.
+let source: EventSource | null = null;
+const handlers = new Map<string, Set<(payload: unknown) => void>>();
+function webListen<T>(name: string, cb: (e: { payload: T }) => void): Promise<UnlistenFn> {
+  source ??= new EventSource('/api/events');
+  const h = (p: unknown) => cb({ payload: p as T });
+  if (!handlers.has(name)) {
+    handlers.set(name, new Set());
+    source.addEventListener(name, (ev) => { let p: unknown = null; try { p = JSON.parse((ev as MessageEvent).data); } catch { /* no payload */ } handlers.get(name)?.forEach((f) => f(p)); });
+  }
+  handlers.get(name)!.add(h);
+  return Promise.resolve(() => void handlers.get(name)?.delete(h));
+}
+const listen = <T>(name: string, cb: (e: { payload: T }) => void): Promise<UnlistenFn> => (isWeb ? webListen<T>(name, cb) : tauriListen<T>(name, cb));
 
 export type Granularity = 'year' | 'month' | 'day';
 export type Filter = {
@@ -92,8 +117,8 @@ export type DupGroup = { id: number; tier: Tier; status: string; members: DupMem
 export type DupOverview = { counts: { exact: number; very: number; similar: number }; reclaimableBytes: number; lastScan: number | null; groups: DupGroup[] };
 export type Sensitivity = 'strict' | 'normal' | 'loose';
 
-export const mediaUrl = (id: number) => `media://localhost/${id}`;
-export const thumbUrl = (id: number, size: 256 | 1024 = 256) => `thumb://localhost/${size}/${id}`;
+export const mediaUrl = (id: number) => (isWeb ? `/media/${id}` : `media://localhost/${id}`);
+export const thumbUrl = (id: number, size: 256 | 1024 = 256) => (isWeb ? `/thumb/${size}/${id}` : `thumb://localhost/${size}/${id}`);
 
 export const getSections = (granularity: Granularity, filter: Filter = {}) =>
   invoke<Section[]>('get_sections', { granularity, filter });
@@ -207,17 +232,24 @@ export const cancelJob = (id: number) => invoke<boolean>('cancel_job', { id });
 export const onJobProgress = (cb: (e: JobEvent) => void): Promise<UnlistenFn> => listen<JobEvent>('job-progress', (e) => cb(e.payload));
 
 export async function pickDatabase(): Promise<string | null> {
+  if (isWeb) return null; // folders and files live on the computer running the app
   const r = await open({ directory: false, multiple: false, title: 'Choose the WhatsApp backup', filters: [{ name: 'WhatsApp backup', extensions: ['crypt15', 'crypt14', 'crypt12', 'db'] }] });
   return typeof r === 'string' ? r : null;
 }
 
 export async function pickContacts(): Promise<string | null> {
+  if (isWeb) return null; // folders and files live on the computer running the app
   const r = await open({ directory: false, multiple: false, title: 'Choose a contacts file', filters: [{ name: 'Contacts', extensions: ['vcf'] }] });
   return typeof r === 'string' ? r : null;
 }
 
 export async function pickFolder(): Promise<string | null> {
+  if (isWeb) return null; // folders and files live on the computer running the app
   const r = await open({ directory: true, multiple: false, title: 'Import photos from folder' });
   return typeof r === 'string' ? r : null;
 }
 export const mediaClassSet = (ids: number[], cls: string | null) => invoke<void>('media_class_set', { ids, class: cls });
+
+export type WebStatus = { enabled: boolean; port: number; urls: string[]; error: string | null };
+export const webStatus = () => invoke<WebStatus>('web_status');
+export const webSet = (enabled: boolean, port?: number) => invoke<WebStatus>('web_set', { enabled, port: port ?? null });
