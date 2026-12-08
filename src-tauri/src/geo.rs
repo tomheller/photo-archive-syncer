@@ -116,6 +116,22 @@ pub fn place_at(lat: f64, lon: f64) -> (String, String, String) {
     (r.name.clone(), r.cc.clone(), r.admin1.clone())
 }
 
+/// Name the place of every photo that has GPS but no place yet (for search and the map). Offline.
+pub fn geocode_pending(conn: &mut Connection) -> Result<usize> {
+    let rows: Vec<(i64, f64, f64)> = {
+        let mut stmt = conn.prepare("SELECT id, lat, lon FROM assets WHERE lat IS NOT NULL AND lon IS NOT NULL AND place IS NULL")?;
+        let r = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+        r
+    };
+    let tx = conn.transaction()?;
+    for (id, lat, lon) in &rows {
+        let (place, cc, region) = place_at(*lat, *lon);
+        tx.execute("UPDATE assets SET place = ?2, region = ?3, country = ?4 WHERE id = ?1", params![id, place, region, country_name(&cc)])?;
+    }
+    tx.commit()?;
+    Ok(rows.len())
+}
+
 const COUNTRIES: &[(&str, &str)] = &[
     ("AD", "Andorra"), ("AE", "United Arab Emirates"), ("AL", "Albania"), ("AM", "Armenia"), ("AR", "Argentina"), ("AT", "Austria"),
     ("AU", "Australia"), ("BA", "Bosnia and Herzegovina"), ("BE", "Belgium"), ("BG", "Bulgaria"), ("BR", "Brazil"), ("CA", "Canada"),

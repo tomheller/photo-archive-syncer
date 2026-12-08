@@ -213,6 +213,28 @@ pub fn media_class_set(ids: Vec<i64>, class: Option<String>, state: State<AppSta
 }
 
 #[tauri::command]
+pub fn search_interpret(query: String, state: State<AppState>) -> CmdResult<crate::search::Interpretation> {
+    crate::search::interpret(&state.reader.lock().unwrap(), &query).map_err(err)
+}
+
+#[tauri::command]
+pub fn on_this_day(state: State<AppState>) -> CmdResult<Vec<crate::query::Memory>> {
+    use chrono::Datelike;
+    let t = chrono::Local::now();
+    crate::query::on_this_day(&state.reader.lock().unwrap(), (t.year(), t.month(), t.day())).map_err(err)
+}
+
+#[tauri::command]
+pub fn map_clusters(cell: f64, state: State<AppState>) -> CmdResult<Vec<crate::query::Cluster>> {
+    crate::query::map_clusters(&state.reader.lock().unwrap(), cell).map_err(err)
+}
+
+#[tauri::command]
+pub fn cleanup_overview(state: State<AppState>) -> CmdResult<Vec<crate::media_class::CleanupKind>> {
+    crate::media_class::cleanup_overview(&state.reader.lock().unwrap()).map_err(err)
+}
+
+#[tauri::command]
 pub fn people_list(include_singles: Option<bool>, state: State<AppState>) -> CmdResult<crate::faces::PeopleOverview> {
     crate::faces::list_people(&state.reader.lock().unwrap(), include_singles.unwrap_or(false)).map_err(err)
 }
@@ -412,7 +434,9 @@ fn start_job(app: AppHandle, state: &AppState, kind: &'static str, payload: serd
             }
         }
         if ok {
-            let _ = crate::media_class::classify_pending(&mut conn, &library, &cancel); // quick, and a failure must not fail the import
+            let _ = crate::media_class::classify_pending(&mut conn, &library, &cancel);
+            let _ = crate::media_class::measure_pending(&mut conn, &library, &cancel);
+            let _ = crate::geo::geocode_pending(&mut conn); // quick, and a failure must not fail the import
         }
         *app.state::<AppState>().running.lock().unwrap() = None;
     });
@@ -916,6 +940,96 @@ pub fn import_folder(path: String, app: AppHandle, state: State<AppState>) -> Cm
         Ok((with_trips(conn, serde_json::to_value(&s)?, cancelled), cancelled))
     });
     start_job(app, &state, "import_folder", serde_json::json!({ "path": path }), true, work)
+}
+
+/// Write the chosen originals (ids, or everything a filter shows) into `<folder>/<name>.zip`.
+#[tauri::command]
+pub fn export_zip(ids: Option<Vec<i64>>, filter: Option<crate::query::Filter>, name: String, folder: String, app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
+    let ids = crate::export::resolve_ids(&state.reader.lock().unwrap(), ids, filter.as_ref()).map_err(err)?;
+    if ids.is_empty() {
+        return Err("Nothing to export.".into());
+    }
+    let dir = PathBuf::from(&folder);
+    if !dir.is_dir() {
+        return Err("That folder does not exist.".into());
+    }
+    let mut target = dir.join(crate::export::zip_name(&name));
+    let mut n = 2;
+    while target.exists() {
+        target = dir.join(crate::export::zip_name(&format!("{name} {n}")));
+        n += 1;
+    }
+    let work: Work = Box::new(move |conn, library, cancel, progress| {
+        let part = target.with_extension("zip.part");
+        let file = std::fs::File::create(&part)?;
+        let res = crate::export::write_zip(conn, library, &ids, std::io::BufWriter::new(file), cancel, progress);
+        match res {
+            Ok((mut s, false)) => { std::fs::rename(&part, &target)?; s.path = target.to_string_lossy().into_owned(); Ok((serde_json::to_value(&s)?, false)) }
+            Ok((s, true)) => { let _ = std::fs::remove_file(&part); Ok((serde_json::to_value(&s)?, true)) }
+            Err(e) => { let _ = std::fs::remove_file(&part); Err(e) }
+        }
+    });
+    start_job(app, &state, "export", serde_json::json!({ "name": name }), false, work)
+}
+
+/// Re-read every original and compare it with the fingerprint taken at import. Runs as a job; the result is kept (see `health_report`).
+#[tauri::command]
+pub fn health_check(app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
+    let work: Work = Box::new(|conn, library, cancel, progress| {
+        let r = crate::health::check(conn, library, cancel, progress)?;
+        if !r.cancelled { crate::health::save(conn, &r)?; }
+        let c = r.cancelled;
+        Ok((serde_json::to_value(&r)?, c))
+    });
+    start_job(app, &state, "health_check", serde_json::json!({}), false, work)
+}
+
+#[tauri::command]
+pub fn health_report(state: State<AppState>) -> CmdResult<Option<crate::health::Report>> {
+    Ok(crate::health::last(&state.reader.lock().unwrap()))
+}
+
+#[tauri::command]
+pub fn albums_list(state: State<AppState>) -> CmdResult<Vec<crate::albums::Album>> {
+    crate::albums::list(&state.reader.lock().unwrap()).map_err(err)
+}
+
+#[tauri::command]
+pub fn album_get(id: i64, state: State<AppState>) -> CmdResult<crate::albums::Album> {
+    crate::albums::get(&state.reader.lock().unwrap(), id).map_err(err)
+}
+
+#[tauri::command]
+pub fn album_create(name: String, ids: Option<Vec<i64>>, state: State<AppState>) -> CmdResult<i64> {
+    let mut conn = state.reader.lock().unwrap();
+    let id = crate::albums::create(&conn, &name).map_err(err)?;
+    if let Some(ids) = ids { crate::albums::add(&mut conn, id, &ids).map_err(err)?; }
+    Ok(id)
+}
+
+#[tauri::command]
+pub fn album_rename(id: i64, name: String, state: State<AppState>) -> CmdResult<()> {
+    crate::albums::rename(&state.reader.lock().unwrap(), id, &name).map_err(err)
+}
+
+#[tauri::command]
+pub fn album_delete(id: i64, state: State<AppState>) -> CmdResult<()> {
+    crate::albums::delete(&state.reader.lock().unwrap(), id).map_err(err)
+}
+
+#[tauri::command]
+pub fn album_add(id: i64, ids: Vec<i64>, state: State<AppState>) -> CmdResult<usize> {
+    crate::albums::add(&mut state.reader.lock().unwrap(), id, &ids).map_err(err)
+}
+
+#[tauri::command]
+pub fn album_remove(id: i64, ids: Vec<i64>, state: State<AppState>) -> CmdResult<usize> {
+    crate::albums::remove(&mut state.reader.lock().unwrap(), id, &ids).map_err(err)
+}
+
+#[tauri::command]
+pub fn album_set_cover(id: i64, asset_id: i64, state: State<AppState>) -> CmdResult<()> {
+    crate::albums::set_cover(&state.reader.lock().unwrap(), id, asset_id).map_err(err)
 }
 
 #[tauri::command]

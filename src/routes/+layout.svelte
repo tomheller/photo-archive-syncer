@@ -8,18 +8,20 @@
   import Toasts from '#lib/components/Toasts.svelte';
   import { ui } from '#lib/ui.svelte';
   import { jobs } from '#lib/jobs.svelte';
+  import { cleanup } from '#lib/cleanup.svelte';
   import { dups } from '#lib/dups.svelte';
   import { dateReview } from '#lib/datereview.svelte';
   import { devices } from '#lib/devices.svelte';
   import { takeout } from '#lib/takeout.svelte';
   import { onMount } from 'svelte';
-  onMount(() => { void jobs.init(); void dups.load(); void dateReview.load(); void devices.init(); void takeout.init(); });
+  import { goto } from '$app/navigation';
+  onMount(() => { void jobs.init(); void dups.load(); void dateReview.load(); void devices.init(); void cleanup.load(); void takeout.init(); });
   // a finished import or scan can change what is waiting for review
-  $effect(() => { if (jobs.revision) { void dups.load(); void dateReview.load(); } });
+  $effect(() => { if (jobs.revision) { void cleanup.load(); void dups.load(); void dateReview.load(); } });
   let { children } = $props();
 </script>
 
-<svelte:window onresize={() => { ui.sidebarCollapsed = innerWidth < 1200; ui.phone = innerWidth <= 760; }} onload={() => { ui.sidebarCollapsed = innerWidth < 1200; ui.phone = innerWidth <= 760; }} />
+<svelte:window onkeydown={(e) => { if ((e.key === '/' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k')) && !(e.target as HTMLElement)?.closest('input,textarea,[contenteditable]')) { e.preventDefault(); void goto('/search'); } }} onresize={() => { ui.sidebarCollapsed = innerWidth < 1200; ui.phone = innerWidth <= 760; }} onload={() => { ui.sidebarCollapsed = innerWidth < 1200; ui.phone = innerWidth <= 760; }} />
 
 <div class="app" data-theme={ui.theme}>
   <Sidebar />

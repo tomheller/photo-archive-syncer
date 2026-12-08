@@ -1,11 +1,13 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
+  import MediaThumb from '#lib/components/MediaThumb.svelte';
   import Icon from './Icon.svelte';
   import VirtualGrid from './VirtualGrid.svelte';
   import Viewer from './Viewer.svelte';
   import FilterPopover from './FilterPopover.svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
+  import AlbumPicker from './AlbumPicker.svelte';
   import TripCover from './TripCover.svelte';
   import TripPicker from './TripPicker.svelte';
   import ChatPicker from './ChatPicker.svelte';
@@ -20,13 +22,25 @@
   import { trips } from '#lib/trips';
   import { chats } from '#lib/chats';
   import { people } from '#lib/people.svelte';
-  import { inTauri, isWeb, type Filter, type TripDetail, type ChatCard, type PersonDetail } from '#lib/api';
+  import { cleanup } from '#lib/cleanup.svelte';
+  import { inTauri, isWeb, mediaClassSet, exportItems, albumGet, albumRename, albumDelete, albumAdd, albumRemove, albumSetCover, type Album, onThisDay, type Memory, type SearchChip, type Filter, type TripDetail, type ChatCard, type PersonDetail } from '#lib/api';
 
   // One component serves Library, Favorites, Trash and a single Trip: they are the same grid under different filters (plan 6.2).
-  let { mode, tripId, chatId, personId }: { mode: 'library' | 'favorites' | 'trash' | 'trip' | 'chat' | 'person'; tripId?: number; chatId?: number; personId?: number } = $props();
+  let { mode, albumId, tripId, chatId, personId, cleanupKind, searchQuery = '', searchFilter, searchChips = [], onsearch, backHref = '/', backLabel = 'On this day' }: { mode: 'library' | 'favorites' | 'trash' | 'trip' | 'chat' | 'person' | 'cleanup' | 'search' | 'album'; albumId?: number; tripId?: number; chatId?: number; personId?: number; cleanupKind?: string; searchQuery?: string; searchFilter?: Filter; searchChips?: SearchChip[]; onsearch?: (q: string) => void; backHref?: string; backLabel?: string } = $props();
+  const searchView = $derived(mode === 'search');
+  let memories = $state<Memory[]>([]);
+  $effect(() => {
+    if (mode !== 'library') return;
+    if (!inTauri) { const y = new Date().getFullYear(); memories = [{ year: y - 1, count: 14, sample: [1, 2, 3, 4] }, { year: y - 3, count: 5, sample: [5, 6, 7, 8] }]; return; }
+    void onThisDay().then((m) => (memories = m)).catch(() => {});
+  });
+  const ago = (y: number) => { const d = new Date().getFullYear() - y; return d === 1 ? 'A year ago' : `${d} years ago`; };
+  const cleanupView = $derived(mode === 'cleanup');
+  const CLEANUP_TITLES: Record<string, string> = { screenshots: 'Screenshots', memes: 'Memes and graphics', animated: 'GIFs and stickers', black: 'Black frames', small: 'Very small images' };
   const trashView = $derived(mode === 'trash');
   const tripView = $derived(mode === 'trip');
   const chatView = $derived(mode === 'chat');
+  const albumView = $derived(mode === 'album');
   const personView = $derived(mode === 'person');
   const unsortedView = $derived(chatView && chatId === undefined);
   // A trip is read by day, whatever the Library zoom is.
@@ -80,6 +94,37 @@
   let chatRenaming = $state(false);
   let chatDraft = $state('');
   let confirmChat = $state(false);
+  let album = $state<Album | null>(null);
+  let albumRenaming = $state(false);
+  let albumDraft = $state('');
+  let confirmAlbum = $state(false);
+  let albumPicker = $state<number[] | null>(null);
+  async function loadAlbum() {
+    if (!albumView || albumId === undefined) return;
+    try { album = await albumGet(albumId); } catch { album = null; void goto('/albums'); }
+  }
+  $effect(() => { if (albumView) untrack(() => void loadAlbum()); });
+  async function saveAlbumName() {
+    if (!albumRenaming) return;
+    const name = albumDraft.trim();
+    albumRenaming = false;
+    if (!album || !name || name === album.name) return;
+    await guard(async () => { await albumRename(album!.id, name); await loadAlbum(); });
+  }
+  async function removeFromAlbum(ids: number[]) {
+    if (!album) return;
+    await guard(async () => { await albumRemove(album!.id, ids); selected.clear(); await library.reload(); await loadAlbum(); toasts.show(`Removed ${plural(ids.length, 'item')} from the album. They are still in your library.`); });
+  }
+  async function pickAlbum(id: number, name: string) {
+    const ids = albumPicker ?? [];
+    albumPicker = null;
+    await guard(async () => { await albumAdd(id, ids); selected.clear(); ui.selectMode = false; toasts.show(`Added ${plural(ids.length, 'item')} to “${name}”.`); });
+  }
+  async function deleteAlbum() {
+    confirmAlbum = false;
+    if (!album) return;
+    await guard(async () => { await albumDelete(album!.id); toasts.show('Album deleted. Its photos and videos are still in your library.'); void goto('/albums'); });
+  }
   async function loadChat() {
     if (!chatView || chatId === undefined) return;
     try { chat = await chats.get(chatId); } catch { chat = null; void goto('/chats'); }
@@ -152,6 +197,13 @@
     return (trip?.days ?? []).map((d) => { last = d.place ?? last; return { day: tripDayLabel(d.date, firstDay).split(' · ')[0], place: last ?? 'No location', items: d.items }; });
   });
 
+  const exportName = $derived(albumView ? (album?.name ?? 'Album') : tripView ? (trip?.name ?? 'Trip') : personView ? (person?.name ?? 'Person') : chatView ? (chat?.name ?? 'Chat') : searchView ? 'Search results' : 'Photos');
+  function exportSome(ids?: number[]) {
+    void guard(async () => {
+      const started = await exportItems(ids ? { ids, name: exportName } : { filter, name: exportName });
+      if (started && !isWeb) toasts.show('Making the zip. Progress is in the corner.');
+    });
+  }
   async function guard(fn: () => Promise<unknown>) {
     try { await fn(); } catch (e) { toasts.show(String(e instanceof Error ? e.message : e)); }
   }
@@ -208,8 +260,14 @@
   }
 
   const filter = $derived<Filter>(
-    personView
+    searchView
+      ? (searchChips.length ? { ...searchFilter, kind: searchFilter?.kind ?? ui.filter.kind } : { personId: -1 })
+      : cleanupView
+      ? { cleanup: cleanupKind ?? 'none', kind: ui.filter.kind }
+      : personView
       ? { personId: personId ?? -1, kind: ui.filter.kind }
+      : albumView
+      ? { albumId: albumId ?? -1, kind: ui.filter.kind }
       : chatView
       ? { chatId, unsorted: unsortedView || undefined, kind: ui.filter.kind, direction: ui.filter.direction, phoneId: ui.filter.phoneId }
       : tripView
@@ -262,10 +320,21 @@
     if (!ids.length) return;
     await library.trash(ids, true);
     selected.clear();
+    if (cleanupView) void cleanup.load();
     toasts.show(`Moved ${plural(ids.length, 'item')} to Trash`, {
       actionLabel: 'Undo',
       action: () => void library.trash(ids, false).then(() => toasts.show(`Restored ${plural(ids.length, 'item')}`))
     });
+  }
+  /** "These are fine": they stop being offered for clean-up. */
+  async function keep(ids: number[]) {
+    if (!ids.length) return;
+    try { if (inTauri) await mediaClassSet(ids, null); } catch (e) { toasts.show(String(e)); return; }
+    selected.clear();
+    ui.selectMode = false;
+    await library.reload();
+    void cleanup.load();
+    toasts.show(`Kept ${plural(ids.length, 'item')}. They will not be suggested again.`);
   }
   async function restore(ids: number[]) {
     if (!ids.length) return;
@@ -316,11 +385,14 @@
     if (viewerIndex !== null && viewerIndex >= library.total) viewerIndex = library.total ? library.total - 1 : null;
   }
 
-  const title = $derived(mode === 'favorites' ? 'Favorites' : mode === 'trash' ? 'Trash' : mode === 'trip' ? (trip?.name ?? 'Trip') : personView ? (person ? (person.name ?? 'Unnamed person') : 'Person') : chatView ? (unsortedView ? 'Unsorted' : (chat?.name ?? 'Chat')) : 'Library');
+  const title = $derived(searchView ? 'Search' : cleanupView ? (CLEANUP_TITLES[cleanupKind ?? ''] ?? 'Clean-up') : mode === 'favorites' ? 'Favorites' : mode === 'trash' ? 'Trash' : mode === 'trip' ? (trip?.name ?? 'Trip') : albumView ? (album?.name ?? 'Album') : personView ? (person ? (person.name ?? 'Unnamed person') : 'Person') : chatView ? (unsortedView ? 'Unsorted' : (chat?.name ?? 'Chat')) : 'Library');
   const oneSelectedId = $derived(selected.size === 1 ? [...selected][0] : null);
   const emptyCopy = $derived(
-    personView ? { h: 'No photos of this person', p: 'Their faces were found only in items that are now in the Trash.' }
+    searchView ? (searchChips.length ? { h: 'Nothing matches', p: 'Try fewer words. Every word has to match.' } : { h: 'Search your library', p: 'Try a name, a place, a year or a month: “Nora 2019”, “Salzburg July”, “videos Alex”.' })
+    : cleanupView ? { h: 'All clear', p: 'Nothing left to review here.' }
+    : personView ? { h: 'No photos of this person', p: 'Their faces were found only in items that are now in the Trash.' }
     : chatView ? { h: unsortedView ? 'Nothing unsorted' : 'This chat is empty', p: unsortedView ? 'Every WhatsApp item is in a chat.' : 'Select WhatsApp items in the library and use Assign to chat.' }
+    : albumView ? { h: 'This album is empty', p: 'Select photos in the library and choose “Add to album…”.' }
     : tripView ? { h: hideInferred ? 'Nothing left once inferred items are hidden' : 'This trip is empty', p: hideInferred ? 'Turn off “Hide inferred” to see them.' : 'Items you remove from a trip stay in your library.' }
     : mode === 'trash' ? { h: 'Trash is empty', p: 'Items you move to Trash wait here for 30 days before they are removed.' }
     : mode === 'favorites' ? { h: 'No favorites yet', p: 'Press F on a photo, or click the heart on a tile, to keep it here.' }
@@ -341,13 +413,20 @@
       <button class="btn out-d" onclick={() => askDelete([...selected])}><Icon name="trash" />Delete permanently…</button>
     {:else}
       <button class="btn" onclick={favoriteSelection}><Icon name="heart" />Favorite</button>
+      <button class="btn" onclick={() => exportSome([...selected])}><Icon name="arrow" />Export…</button>
       {#if chatView}
         <button class="btn" onclick={() => (chatPicker = { kind: 'assign', ids: [...selected] })}>Move to chat…</button>
         {#if !unsortedView}<button class="btn" onclick={() => unfile([...selected])}>Remove from chat</button>{/if}
+      {:else if cleanupView}
+        <button class="btn" onclick={() => keep([...selected])}><Icon name="check" />Keep</button>
+      {:else if albumView}
+        {#if oneSelectedId !== null && album}<button class="btn" onclick={() => guard(async () => { await albumSetCover(album!.id, oneSelectedId!); await loadAlbum(); toasts.show('Cover changed'); })}>Set as cover</button>{/if}
+        <button class="btn" onclick={() => removeFromAlbum([...selected])}>Remove from album</button>
       {:else if tripView}
         {#if oneSelectedId !== null}<button class="btn" onclick={() => setCover(oneSelectedId!)}>Set as cover</button>{/if}
         <button class="btn" onclick={() => removeFromTrip([...selected])}>Remove from trip</button>
       {:else}
+        <button class="btn" onclick={() => (albumPicker = [...selected])}><Icon name="photo" />Add to album…</button>
         <button class="btn" onclick={() => (picker = { kind: 'add', ids: [...selected] })}><Icon name="map" />Add to trip…</button>
         <button class="btn" onclick={() => (chatPicker = { kind: 'assign', ids: [...selected] })}><Icon name="chat" />Assign chat…</button>
       {/if}
@@ -368,6 +447,27 @@
         {:else}<h1 class="h15">{title}</h1>{/if}
         <span class="dim t12">{n(library.total)} {library.total === 1 ? 'item' : 'items'}</span>
       </div>
+    {:else if albumView}
+      <a class="btn icon ghost" href="/albums" aria-label="Back to albums"><svg class="i" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg></a>
+      <div class="ttl">
+        <a class="dim crumb" href="/albums">Albums</a><span class="faint">/</span>
+        {#if albumRenaming}
+          <!-- svelte-ignore a11y_autofocus -->
+          <input class="rn h15" bind:value={albumDraft} aria-label="Album name" autofocus onblur={saveAlbumName}
+            onkeydown={(e) => { if (e.key === 'Enter') void saveAlbumName(); else if (e.key === 'Escape') { albumRenaming = false; } }} />
+        {:else}<h1 class="h15">{title}</h1>{/if}
+        <span class="dim t12">{n(library.total)} {library.total === 1 ? 'item' : 'items'}</span>
+      </div>
+    {:else if searchView}
+      {#if onsearch}<div class="sbox"><Icon name="search" />
+        <!-- svelte-ignore a11y_autofocus -->
+        <input class="sinp" value={searchQuery} oninput={(e) => onsearch?.(e.currentTarget.value)} placeholder="Search names, places, years…" aria-label="Search" autofocus />
+        {#if searchQuery}<button class="btn icon ghost sm" aria-label="Clear search" onclick={() => onsearch?.('')}><Icon name="x" /></button>{/if}
+      </div>{:else}<a class="btn icon ghost" href={backHref} aria-label="Back"><svg class="i" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg></a><h1 class="h20">{backLabel}</h1>{/if}
+      <div class="fx ai g4 chips">{#each searchChips as c, i (i)}<span class="chip" class:faint={c.kind === 'text'} title={c.kind === 'text' ? 'Matched in the file name' : c.kind}>{c.label}</span>{/each}</div>
+    {:else if cleanupView}
+      <a class="btn icon ghost" href="/cleanup" aria-label="Back to clean-up"><svg class="i" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg></a>
+      <div class="ttl"><a class="dim crumb" href="/cleanup">Clean-up</a><span class="faint">/</span><h1 class="h15">{title}</h1><span class="dim t12">{n(library.total)} {library.total === 1 ? 'item' : 'items'}</span></div>
     {:else if personView}
       <a class="btn icon ghost" href="/people" aria-label="Back to people"><svg class="i" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg></a>
       <div class="ttl"><a class="dim crumb" href="/people">People</a><span class="faint">/</span>
@@ -400,12 +500,19 @@
         <button class="btn out-d" onclick={() => (confirmChat = true)}>Delete chat…</button>
       {/if}
       <button class="btn icon" class:on={filterOpen || !!ui.filter.direction || ui.filter.phoneId !== undefined || !!ui.filter.kind} data-filter-btn aria-label="Filter" aria-expanded={filterOpen} title="Filter" onclick={() => (filterOpen = !filterOpen)}><Icon name="filter" /></button>
+    {:else if albumView}
+      {#if album}
+        <button class="btn" onclick={() => { albumDraft = album!.name; albumRenaming = true; }}>Rename</button>
+        <button class="btn" onclick={() => exportSome()} disabled={library.total === 0}>Export…</button>
+        <button class="btn out-d" onclick={() => (confirmAlbum = true)}>Delete album…</button>
+      {/if}
     {:else if tripView}
       {#if trip && trip.inferred > 0}
         <button class="btn" class:on={hideInferred} aria-pressed={hideInferred} title="Items placed in this trip by their date, without a location of their own" onclick={() => (hideInferred = !hideInferred)}>
           <Icon name="filter" />Hide inferred<span class="chip" style="height:18px;padding:0 6px;font-size:11px">{n(trip.inferred)}</span>
         </button>
       {/if}
+      <button class="btn" onclick={() => exportSome()} disabled={!trip}>Export…</button>
       <button class="btn" class:on={heroOpen} aria-pressed={heroOpen} onclick={() => (heroOpen = !heroOpen)}>Overview</button>
     {:else}
     <div class="seg" role="group" aria-label="Zoom level">
@@ -423,6 +530,17 @@
 
 <div class="content">
  <div class="col">
+  {#if mode === 'library' && memories.length && !ui.activeFilters}
+    <div class="mem" aria-label="On this day">
+      <span class="t11 dim mlab">On this day</span>
+      {#each memories as m (m.year)}
+        <a class="mcard" href="/memories/{m.year}">
+          <span class="mth"><MediaThumb id={m.sample[0]} hasThumb={true} bg="#3a3a3a" /></span>
+          <span class="mtx"><b class="t13">{ago(m.year)}</b><span class="t11 dim">{m.year} · {n(m.count)} {m.count === 1 ? 'item' : 'items'}</span></span>
+        </a>
+      {/each}
+    </div>
+  {/if}
   {#if personView && person}
     <div class="phero">
       <FaceCrop face={person.cover} size={256} px={112} ring />
@@ -440,6 +558,7 @@
         {/if}
         <div class="dim t13">{n(person.photos)} {person.photos === 1 ? 'photo' : 'photos'}{#if person.firstUtc}{@const a = new Date(person.firstUtc * 1000).getUTCFullYear()}{@const b = new Date((person.lastUtc ?? person.firstUtc) * 1000).getUTCFullYear()} · {a === b ? a : `${a}–${b}`}{/if}</div>
         <div class="fx ai g8 wrap" style="margin-top:6px">
+          <button class="btn" onclick={() => exportSome()}>Export…</button>
           <a class="btn" href="/people/{personId}/faces"><Icon name="person" />Review faces{#if person.toCheck > 0}<span class="chip warn" style="height:18px;padding:0 6px;font-size:11px">{n(person.toCheck)} to check</span>{/if}</a>
           <button class="btn" onclick={() => (personMerge = true)}><Icon name="merge" />Same person as…</button>
           <button class="btn" onclick={hidePerson}><Icon name="eyeoff" />Hide</button>
@@ -562,6 +681,12 @@
   />
 {/if}
 
+{#if albumPicker}
+  <AlbumPicker title={`Add ${plural(albumPicker.length, 'item')} to an album`} onpick={pickAlbum} oncancel={() => (albumPicker = null)} />
+{/if}
+{#if confirmAlbum}
+  <ConfirmDialog title="Delete this album?" body="Its photos and videos stay in your library. Only the collection is removed." confirmLabel="Delete album" danger onconfirm={deleteAlbum} oncancel={() => (confirmAlbum = false)} />
+{/if}
 {#if confirmChat}
   <ConfirmDialog title="Delete this chat?" body="Its items move to Unsorted. Nothing is removed from your library." confirmLabel="Delete chat" danger onconfirm={deleteChat} oncancel={() => (confirmChat = false)} />
 {/if}
@@ -625,7 +750,17 @@
   .stop i { position: absolute; left: 0; top: 0; width: 12px; height: 12px; border-radius: 50%; background: var(--bg); border: 2px solid var(--accent); }
   .stop.cur i { background: var(--accent); }
   .sel { height: 32px; padding: 0 8px; border-radius: var(--r-ctl); background: var(--surface-2); border: 1px solid var(--border); color: var(--text); font: inherit; }
-.phero { display: flex; align-items: center; gap: 24px; padding: 20px 28px 8px; }
+.sbox { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 160px; max-width: 520px; height: 36px; padding: 0 6px 0 12px; border-radius: var(--r-ctl); background: var(--surface-2); border: 1px solid var(--border); color: var(--text-dim); }
+  .sbox:focus-within { border-color: var(--accent); }
+  .sinp { flex: 1; min-width: 0; background: none; border: 0; outline: none; color: var(--text); font: inherit; font-size: 14px; }
+  .chips { flex-wrap: nowrap; }
+  .mem { display: flex; align-items: center; gap: 10px; padding: 8px 16px 0; overflow-x: auto; flex: none; }
+  .mlab { flex: none; text-transform: uppercase; letter-spacing: .06em; }
+  .mcard { display: flex; align-items: center; gap: 10px; flex: none; padding: 4px 12px 4px 4px; border-radius: var(--r-ctl); background: var(--surface-2); border: 1px solid var(--border); color: inherit; text-decoration: none; }
+  .mcard:hover { border-color: var(--accent); }
+  .mth { width: 44px; height: 44px; border-radius: 6px; overflow: hidden; display: block; position: relative; }
+  .mtx { display: flex; flex-direction: column; }
+  .phero { display: flex; align-items: center; gap: 24px; padding: 20px 28px 8px; }
   .pi { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
   .nm-in { min-width: 280px; }
   .spark { margin-left: auto; display: flex; align-items: flex-end; gap: 4px; height: 72px; }

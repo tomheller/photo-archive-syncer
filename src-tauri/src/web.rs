@@ -116,6 +116,7 @@ fn start(app: &AppHandle, port: u16) -> Result<(), String> {
         .route("/api/events", get(events))
         .route("/media/{id}", get(media))
         .route("/thumb/{size}/{id}", get(thumb))
+        .route("/export", post(export))
         .fallback(static_file)
         .with_state(ctx);
     let (stop, stopped) = oneshot::channel();
@@ -168,6 +169,51 @@ async fn invoke(State(ctx): State<Ctx>, Path(name): Path<String>, body: axum::bo
         Ok(v) => Json(v).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
     }
+}
+
+/// Browser download of a zip: the page posts a form with one field, `payload` = {"ids"?, "filter"?, "name"}.
+async fn export(State(ctx): State<Ctx>, body: axum::body::Bytes) -> Response {
+    fn decode(s: &str) -> String {
+        let b = s.as_bytes();
+        let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
+        while i < b.len() {
+            match b[i] {
+                b'+' => out.push(b' '),
+                b'%' if i + 2 < b.len() + 0 && std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()).is_some() => {
+                    out.push(u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap(), 16).unwrap());
+                    i += 2;
+                }
+                c => out.push(c),
+            }
+            i += 1;
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+    let text = String::from_utf8_lossy(&body).into_owned();
+    let Some(payload) = text.split('&').find_map(|kv| kv.strip_prefix("payload=")).map(decode) else { return (StatusCode::BAD_REQUEST, "missing payload").into_response() };
+    #[derive(serde::Deserialize)]
+    struct Req { ids: Option<Vec<i64>>, filter: Option<crate::query::Filter>, name: Option<String> }
+    let Ok(req) = serde_json::from_str::<Req>(&payload) else { return (StatusCode::BAD_REQUEST, "bad payload").into_response() };
+    let app = ctx.app.clone();
+    let name = crate::export::zip_name(req.name.as_deref().unwrap_or("Photos"));
+    let built = tauri::async_runtime::spawn_blocking(move || -> Result<std::path::PathBuf, String> {
+        let state = app.state::<AppState>();
+        let ids = crate::export::resolve_ids(&state.reader.lock().unwrap(), req.ids, req.filter.as_ref()).map_err(|e| e.to_string())?;
+        if ids.is_empty() { return Err("Nothing to export.".into()); }
+        let library = state.library.lock().unwrap().clone();
+        let tmp = std::env::temp_dir().join(format!("pas-export-{}-{}.zip", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
+        let file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        let reader = state.reader.lock().unwrap();
+        crate::export::write_zip(&reader, &library, &ids, std::io::BufWriter::new(file), &std::sync::atomic::AtomicBool::new(false), &mut |_, _| {}).map_err(|e| format!("{e:#}"))?;
+        Ok(tmp)
+    }).await;
+    let tmp = match built { Ok(Ok(p)) => p, Ok(Err(e)) => return (StatusCode::BAD_REQUEST, e).into_response(), Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
+    let Ok(file) = tokio::fs::File::open(&tmp).await else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
+    let len = file.metadata().await.map(|m| m.len()).unwrap_or(0);
+    let _ = std::fs::remove_file(&tmp); // the open handle keeps the data readable until the download ends (unix)
+    let disp = format!("attachment; filename=\"{}\"; filename*=UTF-8''{}", name.replace('"', ""), name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>());
+    Response::builder().header(header::CONTENT_TYPE, "application/zip").header(header::CONTENT_LENGTH, len).header(header::CONTENT_DISPOSITION, disp)
+        .body(Body::from_stream(tokio_util::io::ReaderStream::new(file))).unwrap()
 }
 
 async fn events(State(ctx): State<Ctx>) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {

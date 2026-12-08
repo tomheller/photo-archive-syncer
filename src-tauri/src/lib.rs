@@ -1,5 +1,9 @@
 mod backup;
+mod albums;
+mod export;
+mod health;
 mod media_class;
+mod search;
 mod web;
 mod web_dispatch;
 mod chats;
@@ -50,7 +54,10 @@ pub fn run() {
                 let (db, lib) = (st.db_path.clone(), st.library.lock().unwrap().clone());
                 std::thread::spawn(move || {
                     if let Ok(mut c) = db::open(&db) {
-                        let _ = media_class::classify_pending(&mut c, &lib, &std::sync::atomic::AtomicBool::new(false));
+                        let stop = std::sync::atomic::AtomicBool::new(false);
+                        let _ = media_class::classify_pending(&mut c, &lib, &stop);
+                        let _ = media_class::measure_pending(&mut c, &lib, &stop);
+                        let _ = geo::geocode_pending(&mut c);
                     }
                 });
             }
@@ -72,6 +79,21 @@ pub fn run() {
             commands::dates_guessed,
             commands::faces_scan,
             commands::media_class_set,
+            commands::cleanup_overview,
+            commands::on_this_day,
+            commands::albums_list,
+            commands::album_get,
+            commands::album_create,
+            commands::album_rename,
+            commands::album_delete,
+            commands::album_add,
+            commands::album_remove,
+            commands::album_set_cover,
+            commands::health_check,
+            commands::health_report,
+            commands::export_zip,
+            commands::map_clusters,
+            commands::search_interpret,
             web::web_status,
             web::web_set,
             commands::people_list,

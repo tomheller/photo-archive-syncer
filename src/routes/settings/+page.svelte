@@ -2,12 +2,13 @@
   import { onMount } from 'svelte';
   import Icon from '#lib/components/Icon.svelte';
   import { ui } from '#lib/ui.svelte';
+  import { jobs } from '#lib/jobs.svelte';
   import { toasts } from '#lib/toasts.svelte';
   import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
   import { people } from '#lib/people.svelte';
   import type { FaceStats } from '#lib/api';
   import { fmtBytes } from '#lib/format';
-  import { inTauri, isWeb, webStatus, webSet, type WebStatus, settingsOverview, backupNow, setLibrary, pickFolder, type SettingsOverview } from '#lib/api';
+  import { healthCheck, healthReport, type HealthReport, inTauri, isWeb, webStatus, webSet, type WebStatus, settingsOverview, backupNow, setLibrary, pickFolder, type SettingsOverview } from '#lib/api';
   import { mockSettings, mockBackup } from '#lib/mock/settings';
 
   let o = $state<SettingsOverview | null>(null);
@@ -24,7 +25,14 @@
   let fs = $state<FaceStats | null>(null);
   let confirmFaces = $state(false);
   const loadFaces = async () => { fs = await people.stats(); };
-  onMount(() => { void load(); void loadFaces(); void loadWeb(); });
+  let health = $state<HealthReport | null>(null);
+  let healthErr = $state('');
+  const loadHealth = async () => { if (inTauri) health = await healthReport(); };
+  async function runHealth() { healthErr = ''; try { await healthCheck(); } catch (e) { healthErr = String(e instanceof Error ? e.message : e); } }
+  const ranHealth = $derived(jobs.current?.kind === 'health_check' && jobs.current.state === 'done');
+  $effect(() => { if (ranHealth) void loadHealth(); });
+  const problems = $derived(health ? health.missing + health.changed + health.unreadable : 0);
+  onMount(() => { void loadHealth(); void load(); void loadFaces(); void loadWeb(); });
   async function opt(key: 'auto' | 'paused') {
     if (!fs) return;
     const v = !fs[key];
@@ -100,6 +108,31 @@
       </section>
       {/if}
 
+      {#if inTauri && !isWeb}
+      <section>
+        <h2 class="h15">Library health</h2>
+        <div class="card">
+          <p class="dim t12">Reads every original again and compares it with the fingerprint taken when it was imported. This finds files that were deleted, damaged or edited outside the app. It reads your whole library, so it can take a while.</p>
+          {#if health}
+            <p class="t13" style="margin:10px 0 0">
+              {#if problems === 0}All {health.checked.toLocaleString('en')} originals ({fmtBytes(health.bytes)}) are intact.{:else}{problems.toLocaleString('en')} of {health.checked.toLocaleString('en')} originals need a look.{/if}
+              <span class="dim t12">Checked {new Date(health.at * 1000).toLocaleString('en', { dateStyle: 'medium', timeStyle: 'short' })}.</span>
+            </p>
+            {#if health.thumbsMissing}<p class="dim t12" style="margin:4px 0 0">{health.thumbsMissing.toLocaleString('en')} previews are missing and will show as blank until the photo is imported again.</p>{/if}
+            {#if problems}
+              <ul class="hp">
+                {#each health.problems as p (p.id)}<li><span class="chip" class:warn={p.problem !== 'missing'}>{p.problem === 'missing' ? 'Missing' : p.problem === 'changed' ? 'Changed' : 'Unreadable'}</span><span class="t12 dim hpath">{p.path}</span></li>{/each}
+              </ul>
+              {#if problems > health.problems.length}<p class="dim t12" style="margin:4px 0 0">Showing the first {health.problems.length.toLocaleString('en')}.</p>{/if}
+              <p class="dim t12" style="margin:8px 0 0">Missing or damaged files can be restored from a backup of your library folder; the app never deletes or rewrites originals itself.</p>
+            {/if}
+          {/if}
+          {#if healthErr}<p class="err-t t12" style="margin:8px 0 0">{healthErr}</p>{/if}
+          <div class="fx g8" style="margin-top:12px"><button class="btn" onclick={runHealth} disabled={jobs.current?.state === 'running'}>{health ? 'Check again' : 'Check now'}</button></div>
+        </div>
+      </section>
+      {/if}
+
       <section>
         <h2 class="h15">Face recognition</h2>
         <div class="card">
@@ -158,6 +191,9 @@
 {/if}
 
 <style>
+  .hp { list-style: none; margin: 10px 0 0; padding: 0; max-height: 220px; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
+  .hp li { display: flex; gap: 8px; align-items: center; }
+  .hpath { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .qr { display: block; width: 176px; height: 176px; border-radius: 8px; overflow: hidden; flex: none; }
   .qr :global(svg) { width: 100%; height: 100%; display: block; }
   .build { margin-top: 24px; }

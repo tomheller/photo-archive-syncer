@@ -18,6 +18,21 @@ pub struct Filter {
     pub hide_whatsapp: bool,
     /// Leave out memes, GIFs, stickers and screenshots (see `media_class`).
     pub hide_graphics: bool,
+    /// A clean-up category (see `media_class::cleanup_predicate`): only items waiting for review in it.
+    pub cleanup: Option<String>,
+    /// Everyone in this list has to be in the photo (search).
+    pub person_ids: Vec<i64>,
+    /// Taken in this year / month (1-12), by the time on the clock where it was taken.
+    pub year: Option<i32>,
+    /// South, west, north, east in degrees: only items located inside (map view).
+    pub bbox: Option<[f64; 4]>,
+    pub month: Option<u32>,
+    /// Day of the month (1-31); with `month`, "on this day".
+    pub day: Option<u32>,
+    /// Taken in a place with this name, region or country.
+    pub place: Option<String>,
+    /// Words that must appear in the file name.
+    pub text: Vec<String>,
     pub source_id: Option<i64>,
     /// Collapse each open duplicate group into one entry (its recommended copy) and report the stack size.
     pub stack_duplicates: bool,
@@ -27,6 +42,8 @@ pub struct Filter {
     pub hide_inferred: bool,
     /// Only items this person appears in (see `faces`).
     pub person_id: Option<i64>,
+    /// Only items in this album.
+    pub album_id: Option<i64>,
     /// Only items seen in this chat.
     pub chat_id: Option<i64>,
     /// Only WhatsApp items with no chat yet.
@@ -39,11 +56,11 @@ pub struct Filter {
 
 impl Filter {
     /// A trip reads like a story, from its first day on; everything else is newest first.
-    fn order(&self) -> (&'static str, &'static str) {
+    pub(crate) fn order(&self) -> (&'static str, &'static str) {
         if self.trip_id.is_some() { ("ASC", "taken_at_utc ASC, id ASC") } else { ("DESC", "taken_at_utc DESC, id DESC") }
     }
 
-    fn where_clause(&self) -> (String, Vec<Value>) {
+    pub(crate) fn where_clause(&self) -> (String, Vec<Value>) {
         let mut sql = String::from(if self.trashed { "trashed_at IS NOT NULL" } else { "trashed_at IS NULL" });
         let mut args = vec![];
         if self.favorites_only {
@@ -59,6 +76,36 @@ impl Filter {
         if self.hide_whatsapp {
             // Hide WhatsApp-only items. A photo that also exists as a camera original stays: it is not just a chat copy.
             sql.push_str(" AND NOT (EXISTS (SELECT 1 FROM occurrences o WHERE o.asset_id = assets.id AND o.wa = 1) AND NOT EXISTS (SELECT 1 FROM occurrences o WHERE o.asset_id = assets.id AND o.wa = 0))");
+        }
+        for pid in &self.person_ids {
+            sql.push_str(&format!(" AND EXISTS (SELECT 1 FROM faces sf WHERE sf.asset_id = assets.id AND sf.person_id = {})", *pid));
+        }
+        if let Some(y) = self.year {
+            sql.push_str(&format!(" AND strftime('%Y', taken_at_utc + utc_offset_min * 60, 'unixepoch') = '{:04}'", y.clamp(1800, 2999)));
+        }
+        if let Some(m) = self.month {
+            sql.push_str(&format!(" AND strftime('%m', taken_at_utc + utc_offset_min * 60, 'unixepoch') = '{:02}'", m.clamp(1, 12)));
+        }
+        if let Some([s, w, n, e]) = self.bbox {
+            if [s, w, n, e].iter().all(|v| v.is_finite()) {
+                sql.push_str(&format!(" AND lat BETWEEN {s} AND {n}"));
+                // A box that crosses the date line has west > east.
+                if w <= e { sql.push_str(&format!(" AND lon BETWEEN {w} AND {e}")); } else { sql.push_str(&format!(" AND (lon >= {w} OR lon <= {e})")); }
+            } else { sql.push_str(" AND 0"); }
+        }
+        if let Some(d) = self.day {
+            sql.push_str(&format!(" AND strftime('%d', taken_at_utc + utc_offset_min * 60, 'unixepoch') = '{:02}'", d.clamp(1, 31)));
+        }
+        if let Some(pl) = &self.place {
+            sql.push_str(" AND (place = ? COLLATE NOCASE OR region = ? COLLATE NOCASE OR country = ? COLLATE NOCASE)");
+            for _ in 0..3 { args.push(Value::Text(pl.clone())); }
+        }
+        for t in &self.text {
+            sql.push_str(" AND path LIKE ? ESCAPE '\\'");
+            args.push(Value::Text(format!("%{}%", t.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))));
+        }
+        if let Some(p) = self.cleanup.as_deref().and_then(crate::media_class::cleanup_predicate) {
+            sql.push_str(&format!(" AND is_favorite = 0 AND class_locked = 0 AND ({p})"));
         }
         if self.hide_graphics {
             sql.push_str(" AND media_class IS NULL");
@@ -78,6 +125,9 @@ impl Filter {
         }
         if let Some(person) = self.person_id {
             sql.push_str(&format!(" AND EXISTS (SELECT 1 FROM faces pf WHERE pf.asset_id = assets.id AND pf.person_id = {person})"));
+        }
+        if let Some(al) = self.album_id {
+            sql.push_str(&format!(" AND EXISTS (SELECT 1 FROM album_assets aa WHERE aa.asset_id = assets.id AND aa.album_id = {al})"));
         }
         if let Some(chat) = self.chat_id {
             sql.push_str(&format!(" AND EXISTS (SELECT 1 FROM occurrences o WHERE o.asset_id = assets.id AND o.chat_id = {chat})"));
@@ -212,6 +262,66 @@ pub fn get_items(conn: &Connection, offset: i64, limit: i64, f: &Filter) -> Resu
             whatsapp: r.get::<_, i64>(12)? != 0,
             chat: r.get(13)?,
             wa_dirs: r.get::<_, Option<String>>(14)?.map(|s| s.split(',').filter_map(|p| p.split_once(':')).map(|(d, o)| WaDir { direction: d.into(), owner: (!o.is_empty()).then(|| o.to_string()) }).collect()).unwrap_or_default(),
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+#[derive(Debug, serde::Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Memory {
+    pub year: i32,
+    pub count: i64,
+    pub sample: Vec<i64>,
+}
+
+/// Items taken on this month and day in earlier years, newest year first. `today` is (year, month, day) on the user's clock.
+pub fn on_this_day(conn: &Connection, today: (i32, u32, u32)) -> Result<Vec<Memory>> {
+    let (y, m, d) = today;
+    let mut st = conn.prepare(
+        "SELECT CAST(strftime('%Y', taken_at_utc + utc_offset_min * 60, 'unixepoch') AS INTEGER) AS yr, count(*)
+         FROM assets WHERE trashed_at IS NULL AND strftime('%m-%d', taken_at_utc + utc_offset_min * 60, 'unixepoch') = ?1
+           AND CAST(strftime('%Y', taken_at_utc + utc_offset_min * 60, 'unixepoch') AS INTEGER) < ?2
+           AND (media_class IS NULL OR class_locked = 1)
+         GROUP BY yr ORDER BY yr DESC")?;
+    let years: Vec<(i32, i64)> = st.query_map(rusqlite::params![format!("{m:02}-{d:02}"), y], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    let mut out = vec![];
+    for (year, count) in years {
+        let sample = conn
+            .prepare("SELECT id FROM assets WHERE trashed_at IS NULL AND has_thumb = 1 AND (media_class IS NULL OR class_locked = 1)
+                      AND strftime('%Y-%m-%d', taken_at_utc + utc_offset_min * 60, 'unixepoch') = ?1 ORDER BY is_favorite DESC, taken_at_utc LIMIT 4")?
+            .query_map([format!("{year:04}-{m:02}-{d:02}")], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        out.push(Memory { year, count, sample });
+    }
+    Ok(out)
+}
+
+#[derive(Debug, serde::Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Cluster {
+    pub lat: f64,
+    pub lon: f64,
+    pub count: i64,
+    pub place: Option<String>,
+    pub sample: i64,
+    /// South, west, north, east of what is in this cluster, padded a little.
+    pub bbox: [f64; 4],
+}
+
+/// Located items binned into `cell`-degree squares (about 11 km per 0.1). Each bin reports its centre of mass, a name and a picture.
+pub fn map_clusters(conn: &Connection, cell: f64) -> Result<Vec<Cluster>> {
+    let cell = cell.clamp(0.001, 30.0);
+    let mut st = conn.prepare(
+        "SELECT avg(lat), avg(lon), count(*), min(lat), max(lat), min(lon), max(lon),
+                max(place), max(CASE WHEN has_thumb = 1 THEN id END)
+         FROM assets WHERE lat IS NOT NULL AND lon IS NOT NULL AND trashed_at IS NULL
+         GROUP BY CAST(lat / ?1 + 1000000 AS INTEGER), CAST(lon / ?1 + 1000000 AS INTEGER)")?;
+    let rows = st.query_map([cell], |r| {
+        let pad = 0.0005_f64.max(cell * 0.02);
+        Ok(Cluster {
+            lat: r.get(0)?, lon: r.get(1)?, count: r.get(2)?, place: r.get(7)?, sample: r.get::<_, Option<i64>>(8)?.unwrap_or(0),
+            bbox: [r.get::<_, f64>(3)? - pad, r.get::<_, f64>(5)? - pad, r.get::<_, f64>(4)? + pad, r.get::<_, f64>(6)? + pad],
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -435,6 +545,30 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn map_clusters_bin_and_bbox_filters() {
+        let conn = db::open_in_memory().unwrap();
+        seed(&conn);
+        conn.execute_batch("UPDATE assets SET lat = 52.5, lon = 13.4 WHERE id IN (1, 2); UPDATE assets SET lat = 48.2, lon = 16.4 WHERE id = 3;").unwrap();
+        let c = map_clusters(&conn, 1.0).unwrap();
+        assert_eq!(c.len(), 2);
+        let berlin = c.iter().find(|c| c.count == 2).unwrap();
+        let f = Filter { bbox: Some(berlin.bbox), ..Default::default() };
+        assert_eq!(get_items(&conn, 0, 10, &f).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn on_this_day_lists_earlier_years_only() {
+        let conn = db::open_in_memory().unwrap();
+        seed(&conn);
+        // Two items on 14 Nov 2023; asking on 14 Nov 2024 finds them, asking on 14 Nov 2023 finds nothing.
+        let m = on_this_day(&conn, (2024, 11, 14)).unwrap();
+        assert_eq!((m.len(), m[0].year, m[0].count), (1, 2023, 2));
+        assert!(on_this_day(&conn, (2023, 11, 14)).unwrap().is_empty());
+        let f = Filter { month: Some(11), day: Some(14), ..Default::default() };
+        assert_eq!(get_items(&conn, 0, 10, &f).unwrap().len(), 2);
     }
 
     #[test]

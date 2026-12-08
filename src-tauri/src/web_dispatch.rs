@@ -62,6 +62,22 @@ pub async fn dispatch(app: &AppHandle, name: &str, args: Value) -> Result<Value,
             let a: A = de(args)?;
             ser(commands::media_class_set(a.ids, a.class, app.state()))
         }
+        "search_interpret" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A { query: String }
+            let a: A = de(args)?;
+            ser(commands::search_interpret(a.query, app.state()))
+        }
+        "on_this_day" => ser(commands::on_this_day(app.state())),
+        "map_clusters" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A { cell: f64 }
+            let a: A = de(args)?;
+            ser(commands::map_clusters(a.cell, app.state()))
+        }
+        "cleanup_overview" => ser(commands::cleanup_overview(app.state())),
         "people_list" => {
             #[derive(serde::Deserialize)]
             #[serde(rename_all = "camelCase")]
@@ -279,6 +295,58 @@ pub async fn dispatch(app: &AppHandle, name: &str, args: Value) -> Result<Value,
             struct A { id: i64 }
             let a: A = de(args)?;
             ser(commands::chat_delete(a.id, app.state()))
+        }
+        "health_check" => ser(commands::health_check(app.clone(), app.state())),
+        "health_report" => ser(commands::health_report(app.state())),
+        "albums_list" => ser(commands::albums_list(app.state())),
+        "album_get" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A { id: i64 }
+            let a: A = de(args)?;
+            ser(commands::album_get(a.id, app.state()))
+        }
+        "album_create" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A { name: String, ids: Option<Vec<i64>> }
+            let a: A = de(args)?;
+            ser(commands::album_create(a.name, a.ids, app.state()))
+        }
+        "album_rename" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A { id: i64, name: String }
+            let a: A = de(args)?;
+            ser(commands::album_rename(a.id, a.name, app.state()))
+        }
+        "album_delete" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A { id: i64 }
+            let a: A = de(args)?;
+            ser(commands::album_delete(a.id, app.state()))
+        }
+        "album_add" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A { id: i64, ids: Vec<i64> }
+            let a: A = de(args)?;
+            ser(commands::album_add(a.id, a.ids, app.state()))
+        }
+        "album_remove" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A { id: i64, ids: Vec<i64> }
+            let a: A = de(args)?;
+            ser(commands::album_remove(a.id, a.ids, app.state()))
+        }
+        "album_set_cover" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A { id: i64, asset_id: i64 }
+            let a: A = de(args)?;
+            ser(commands::album_set_cover(a.id, a.asset_id, app.state()))
         }
         "trips_list" => ser(commands::trips_list(app.state())),
         "trip_get" => {

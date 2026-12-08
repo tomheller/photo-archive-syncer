@@ -133,6 +133,74 @@ pub fn classify_pending(conn: &mut Connection, library: &Path, cancel: &AtomicBo
     Ok(n)
 }
 
+/// Average brightness (0-255) of a picture. Near zero is an accidental black frame, such as a phone shot in a pocket.
+pub fn mean_luma(img: &image::GrayImage) -> f32 {
+    let n = (img.width() * img.height()).max(1) as f64;
+    (img.pixels().map(|p| p.0[0] as f64).sum::<f64>() / n) as f32
+}
+
+/// Give every photo that has no brightness measured yet its value (`assets.luma`).
+pub fn measure_pending(conn: &mut Connection, library: &Path, cancel: &AtomicBool) -> Result<usize> {
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = conn.prepare("SELECT id, lower(hex(content_hash)) FROM assets WHERE kind = 'photo' AND has_thumb = 1 AND luma IS NULL")?;
+        let r = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        r
+    };
+    let mut n = 0;
+    for chunk in rows.chunks(300) {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let tx = conn.transaction()?;
+        for (id, hex) in chunk {
+            // A thumbnail that cannot be read gets a bright value, so it is not looked at again and never counts as dark.
+            let v = image::open(thumbs::thumb_path(library, 256, hex)).map(|i| mean_luma(&i.to_luma8())).unwrap_or(128.0);
+            tx.execute("UPDATE assets SET luma = ?2 WHERE id = ?1", params![id, v as f64])?;
+            n += 1;
+        }
+        tx.commit()?;
+    }
+    Ok(n)
+}
+
+/// What a clean-up category means in SQL. Favorites and anything the user already reviewed ("keep") never show up.
+pub fn cleanup_predicate(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "screenshots" => "media_class = 'screenshot'",
+        "memes" => "media_class = 'meme'",
+        "animated" => "media_class IN ('gif', 'sticker')",
+        "black" => "kind = 'photo' AND luma IS NOT NULL AND luma < 6",
+        "small" => "kind = 'photo' AND width * height < 250000 AND camera_make IS NULL AND media_class IS NULL",
+        _ => return None,
+    })
+}
+pub const CLEANUP_KINDS: [&str; 5] = ["screenshots", "memes", "animated", "black", "small"];
+const NOT_REVIEWED: &str = "is_favorite = 0 AND class_locked = 0 AND trashed_at IS NULL";
+
+#[derive(Debug, serde::Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupKind {
+    pub kind: &'static str,
+    pub count: i64,
+    pub bytes: i64,
+    /// Up to four items to show as a preview.
+    pub sample: Vec<i64>,
+}
+
+pub fn cleanup_overview(conn: &Connection) -> Result<Vec<CleanupKind>> {
+    let mut out = vec![];
+    for kind in CLEANUP_KINDS {
+        let pred = cleanup_predicate(kind).unwrap();
+        let (count, bytes): (i64, i64) = conn.query_row(&format!("SELECT count(*), coalesce(sum(size_bytes), 0) FROM assets WHERE {NOT_REVIEWED} AND {pred}"), [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let sample = conn
+            .prepare(&format!("SELECT id FROM assets WHERE {NOT_REVIEWED} AND {pred} AND has_thumb = 1 ORDER BY taken_at_utc DESC LIMIT 4"))?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        out.push(CleanupKind { kind, count, bytes, sample });
+    }
+    Ok(out)
+}
+
 /// The user's call: `None` = "this is a real photo", and a rescan leaves it alone.
 pub fn set_class(conn: &Connection, ids: &[i64], class: Option<&str>) -> Result<()> {
     for id in ids {
@@ -201,6 +269,29 @@ mod tests {
         assert_eq!(classify(&x), None);
     }
     #[test]
+    fn cleanup_lists_what_is_unreviewed_and_keep_removes_it() {
+        let mut c = crate::db::open_in_memory().unwrap();
+        let ins = |c: &Connection, class: Option<&str>, w: i64, h: i64, luma: f64, make: Option<&str>| {
+            c.execute("INSERT INTO assets (kind, path, size_bytes, content_hash, taken_at_utc, taken_at_source, imported_at, width, height, media_class, luma, camera_make) VALUES ('photo','p',100,randomblob(8),1,'exif',1,?1,?2,?3,?4,?5)", params![w, h, class, luma, make]).unwrap();
+            c.last_insert_rowid()
+        };
+        let shot = ins(&c, Some("screenshot"), 1080, 2400, 120.0, None);
+        ins(&c, Some("meme"), 800, 800, 120.0, None);
+        ins(&c, None, 3000, 4000, 2.0, Some("Google")); // a black frame, even from a real camera
+        ins(&c, None, 200, 200, 100.0, None); // small, no camera
+        ins(&c, None, 200, 200, 100.0, Some("Google")); // small but from a camera: not junk
+        let get = |c: &Connection| cleanup_overview(c).unwrap().into_iter().map(|k| (k.kind, k.count)).collect::<Vec<_>>();
+        assert_eq!(get(&c), [("screenshots", 1), ("memes", 1), ("animated", 0), ("black", 1), ("small", 1)]);
+        set_class(&c, &[shot], None).unwrap(); // "keep"
+        assert_eq!(get(&c)[0], ("screenshots", 0));
+        let _ = &mut c;
+    }
+    #[test]
+    fn luma_tells_black_frames_from_photos() {
+        assert!(mean_luma(&image::GrayImage::from_pixel(8, 8, image::Luma([3]))) < 14.0);
+        assert!(mean_luma(&image::GrayImage::from_pixel(8, 8, image::Luma([120]))) > 100.0);
+    }
+    #[test]
     fn look_measures_a_caption_band_and_a_flat_card() {
         let mut card = RgbImage::from_pixel(100, 100, Rgb([255, 255, 255]));
         for y in 40..60 { for x in 0..100 { card.put_pixel(x, y, Rgb([200, 30, 30])); } }
@@ -219,6 +310,8 @@ mod tests {
         c.execute("UPDATE assets SET media_class_at = NULL WHERE class_locked = 0", []).unwrap();
         let n = classify_pending(&mut c, Path::new(&lib), &AtomicBool::new(false)).unwrap();
         println!("classified {n}");
+        let m = measure_pending(&mut c, Path::new(&lib), &AtomicBool::new(false)).unwrap();
+        println!("measured {m}");
         let mut q = c.prepare("SELECT coalesce(media_class,'(photo)'), EXISTS(SELECT 1 FROM occurrences o WHERE o.asset_id=a.id AND o.wa=1), count(*) FROM assets a GROUP BY 1,2").unwrap();
         for r in q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))).unwrap() {
             let (k, wa, n) = r.unwrap();

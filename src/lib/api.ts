@@ -33,7 +33,7 @@ const listen = <T>(name: string, cb: (e: { payload: T }) => void): Promise<Unlis
 export type Granularity = 'year' | 'month' | 'day';
 export type Filter = {
   favoritesOnly?: boolean; kind?: 'photo' | 'video'; hasLocation?: boolean;
-  trashed?: boolean; hideWhatsapp?: boolean; hideGraphics?: boolean; sourceId?: number; stackDuplicates?: boolean;
+  trashed?: boolean; hideWhatsapp?: boolean; hideGraphics?: boolean; cleanup?: string; personIds?: number[]; year?: number; month?: number; day?: number; albumId?: number; bbox?: [number, number, number, number]; place?: string; text?: string[]; sourceId?: number; stackDuplicates?: boolean;
   tripId?: number; hideInferred?: boolean; personId?: number; chatId?: number; unsorted?: boolean; direction?: 'sent' | 'received'; phoneId?: number;
 };
 export type SourceInfo = { id: number; kind: string; name: string; owner: string | null; items: number };
@@ -67,10 +67,13 @@ export type Summary = {
   thumbFailures: number; failed: number; errors: string[]; cancelled: boolean;
 };
 export type FaceScanSummary = { scanned: number; faces: number; people: number };
+export type HealthProblem = { id: number; path: string; problem: 'missing' | 'changed' | 'unreadable' };
+export type HealthReport = { checked: number; bytes: number; missing: number; changed: number; unreadable: number; thumbsMissing: number; at: number; problems: HealthProblem[]; cancelled: boolean };
+export type ExportSummary = { files: number; bytes: number; missing: number; path: string };
 export type ScanSummary = { hashed: number; groups: number; exact: number; very: number; similar: number; reclaimableBytes: number; cancelled: boolean };
 export type JobEvent = {
   id: number; kind: 'import_folder' | 'dup_scan' | 'device_sync' | 'takeout_import' | string; state: 'running' | 'done' | 'failed' | 'cancelled';
-  done: number; total: number; summary: (Summary & ScanSummary & FaceScanSummary) | null; error: string | null;
+  done: number; total: number; summary: (Summary & ScanSummary & FaceScanSummary & ExportSummary & HealthReport) | null; error: string | null;
 };
 
 export type TripCard = {
@@ -243,9 +246,9 @@ export async function pickContacts(): Promise<string | null> {
   return typeof r === 'string' ? r : null;
 }
 
-export async function pickFolder(): Promise<string | null> {
+export async function pickFolder(title = 'Import photos from folder'): Promise<string | null> {
   if (isWeb) return null; // folders and files live on the computer running the app
-  const r = await open({ directory: true, multiple: false, title: 'Import photos from folder' });
+  const r = await open({ directory: true, multiple: false, title });
   return typeof r === 'string' ? r : null;
 }
 export const mediaClassSet = (ids: number[], cls: string | null) => invoke<void>('media_class_set', { ids, class: cls });
@@ -253,3 +256,41 @@ export const mediaClassSet = (ids: number[], cls: string | null) => invoke<void>
 export type WebStatus = { enabled: boolean; port: number; urls: string[]; qr: string | null; error: string | null };
 export const webStatus = () => invoke<WebStatus>('web_status');
 export const webSet = (enabled: boolean, port?: number) => invoke<WebStatus>('web_set', { enabled, port: port ?? null });
+export type CleanupKind = { kind: 'screenshots' | 'memes' | 'animated' | 'black' | 'small'; count: number; bytes: number; sample: number[] };
+export const cleanupOverview = () => invoke<CleanupKind[]>('cleanup_overview');
+export type SearchChip = { kind: 'person' | 'place' | 'chat' | 'trip' | 'year' | 'month' | 'kind' | 'favorites' | 'text'; label: string };
+export type Interpretation = { filter: Filter; chips: SearchChip[] };
+export const searchInterpret = (query: string) => invoke<Interpretation>('search_interpret', { query });
+export type Memory = { year: number; count: number; sample: number[] };
+export const onThisDay = () => invoke<Memory[]>('on_this_day');
+export type Cluster = { lat: number; lon: number; count: number; place: string | null; sample: number; bbox: [number, number, number, number] };
+export const mapClusters = (cell: number) => invoke<Cluster[]>('map_clusters', { cell });
+
+/** Zip the chosen originals. On the computer: pick a folder and run as a background job. In a browser: the page downloads it. Resolves false if the user backed out. */
+export async function exportItems(what: { ids?: number[]; filter?: Filter; name: string }): Promise<boolean> {
+  if (isWeb) {
+    const f = document.createElement('form');
+    f.method = 'POST'; f.action = '/export'; f.style.display = 'none';
+    const i = document.createElement('input');
+    i.type = 'hidden'; i.name = 'payload'; i.value = JSON.stringify(what);
+    f.append(i); document.body.append(f); f.submit(); f.remove();
+    return true;
+  }
+  const folder = await pickFolder('Where should the zip go?');
+  if (!folder) return false;
+  await invoke<number>('export_zip', { ids: what.ids ?? null, filter: what.filter ?? null, name: what.name, folder });
+  return true;
+}
+export const healthCheck = () => invoke<number>('health_check');
+export const healthReport = () => invoke<HealthReport | null>('health_report');
+
+export type Album = { id: number; name: string; items: number; coverId: number | null };
+const mockAlbums: Album[] = [{ id: 1, name: 'Summer 2024', items: 42, coverId: 3 }, { id: 2, name: 'Best of the kids', items: 120, coverId: 9 }];
+export const albumsList = () => (inTauri ? invoke<Album[]>('albums_list') : Promise.resolve(mockAlbums));
+export const albumGet = (id: number) => (inTauri ? invoke<Album>('album_get', { id }) : Promise.resolve(mockAlbums.find((a) => a.id === id) ?? mockAlbums[0]));
+export const albumCreate = (name: string, ids?: number[]) => invoke<number>('album_create', { name, ids: ids ?? null });
+export const albumRename = (id: number, name: string) => invoke<void>('album_rename', { id, name });
+export const albumDelete = (id: number) => invoke<void>('album_delete', { id });
+export const albumAdd = (id: number, ids: number[]) => invoke<number>('album_add', { id, ids });
+export const albumRemove = (id: number, ids: number[]) => invoke<number>('album_remove', { id, ids });
+export const albumSetCover = (id: number, assetId: number) => invoke<void>('album_set_cover', { id, assetId });

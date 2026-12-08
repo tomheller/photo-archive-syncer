@@ -6,21 +6,26 @@
   import { dateReview } from '#lib/datereview.svelte';
   import { devices } from '#lib/devices.svelte';
   import { jobs } from '#lib/jobs.svelte';
+  import { cleanup } from '#lib/cleanup.svelte';
   import { inTauri, getSections } from '#lib/api';
   import { mockSections } from '#lib/mock/library';
 
   type Item = { href: string; label: string; icon: IconName; badge?: string };
   const top: Item[] = [
+    { href: '/search', label: 'Search', icon: 'search' },
     { href: '/', label: 'Library', icon: 'grid' },
+    { href: '/map', label: 'Map', icon: 'pin' },
     { href: '/favorites', label: 'Favorites', icon: 'heart' },
+    { href: '/albums', label: 'Albums', icon: 'photo' },
     { href: '/trips', label: 'Trips', icon: 'map' },
     { href: '/chats', label: 'Chats', icon: 'chat' },
     { href: '/people', label: 'People', icon: 'person' },
     { href: '/duplicates', label: 'Duplicates', icon: 'copy' },
+    { href: '/cleanup', label: 'Clean-up', icon: 'sweep' },
   ];
   // People sits after Chats. Review dates is a transient inbox: it only shows while something needs a look.
   const dates: Item = { href: '/dates', label: 'Review dates', icon: 'calendar' };
-  const badgeFor = (it: Item) => (it.href === '/duplicates' && dups.total > 0 ? dups.total.toLocaleString('en') : it.href === '/dates' && dateReview.total > 0 ? dateReview.total.toLocaleString('en') : it.badge);
+  const badgeFor = (it: Item) => (it.href === '/duplicates' && dups.total > 0 ? dups.total.toLocaleString('en') : it.href === '/cleanup' && cleanup.total > 0 ? cleanup.total.toLocaleString('en') : it.href === '/dates' && dateReview.total > 0 ? dateReview.total.toLocaleString('en') : it.badge);
   const bottom: Item[] = [
     { href: '/trash', label: 'Trash', icon: 'trash' },
     { href: '/settings', label: 'Settings', icon: 'sliders' }
