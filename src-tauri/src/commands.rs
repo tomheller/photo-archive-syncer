@@ -1001,16 +1001,42 @@ pub fn import_folder(path: String, app: AppHandle, state: State<AppState>) -> Cm
     start_job(app, &state, "import_folder", serde_json::json!({ "path": path }), true, work)
 }
 
-/// Ranked candidates for a calendar's cover and twelve months, from the photos of `source_year`. Measures blur first (once per photo).
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarPlan {
+    pub slots: Vec<crate::calendar::Slot>,
+    /// Whether the image model was available to rate how attractive each photo looks.
+    pub aesthetics: bool,
+}
+
+/// Ranked candidates for a calendar's cover and twelve months, from the photos of `source_year`. Measures blur and rates looks first (once per photo).
 #[tauri::command]
-pub async fn calendar_candidates(source_year: i32, per_slot: usize, orientation: crate::calendar::Orientation, state: State<'_, AppState>) -> CmdResult<Vec<crate::calendar::Slot>> {
+pub async fn calendar_candidates(source_year: i32, target_year: i32, per_slot: usize, orientation: crate::calendar::Orientation, state: State<'_, AppState>) -> CmdResult<CalendarPlan> {
     let library = state.library.lock().unwrap().clone();
+    let data = state.db_path.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
     let todo = crate::calendar::unmeasured(&state.reader.lock().unwrap(), source_year).map_err(err)?;
     if !todo.is_empty() {
         let measured = tauri::async_runtime::spawn_blocking(move || crate::calendar::measure(&library, &todo)).await.map_err(err)?;
         crate::calendar::store_sharpness(&mut state.reader.lock().unwrap(), &measured).map_err(err)?;
     }
-    crate::calendar::candidates(&state.reader.lock().unwrap(), source_year, per_slot.clamp(1, 60), orientation).map_err(err)
+    let mut aesthetics = crate::clip::installed(&data);
+    if aesthetics {
+        let unrated = crate::calendar::unrated(&state.reader.lock().unwrap(), source_year).map_err(err)?;
+        if !unrated.is_empty() {
+            let rated = tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<Vec<(i64, f64)>> {
+                let model = crate::calendar::AestheticModel::new(&*crate::tagging::engine(&data)?)?;
+                Ok(unrated.iter().map(|(id, v)| (*id, model.rate(v))).collect())
+            }).await.map_err(err)?;
+            match rated {
+                Ok(r) => crate::calendar::store_aesthetic(&mut state.reader.lock().unwrap(), &r).map_err(err)?,
+                Err(_) => aesthetics = false, // the model would not load: rank without it
+            }
+        }
+    }
+    let conn = state.reader.lock().unwrap();
+    let chosen: Vec<i64> = crate::calendar::picks(&conn, target_year).map_err(err)?.into_values().collect();
+    let slots = crate::calendar::candidates(&conn, source_year, per_slot.clamp(1, 60), orientation, &chosen).map_err(err)?;
+    Ok(CalendarPlan { slots, aesthetics })
 }
 
 /// The photos chosen so far for a calendar year (slot 0 = cover, 1-12 = months).

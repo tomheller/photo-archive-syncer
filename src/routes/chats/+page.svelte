@@ -16,13 +16,15 @@
   const load = async () => { o = await chats.overview(); };
   onMount(() => void load());
   $effect(() => { if (jobs.revision) void load(); });
-  const list = $derived((o?.chats ?? []).filter((c) => c.name.toLowerCase().includes(q.trim().toLowerCase())));
+  // Chats without any item are not worth a card (they stay available when assigning items to a chat).
+  const withItems = $derived((o?.chats ?? []).filter((c) => c.items > 0));
+  const list = $derived(withItems.filter((c) => c.name.toLowerCase().includes(q.trim().toLowerCase())));
 </script>
 
 <header class="top">
   <div class="ttl">
     <h1 class="h20">Chats</h1>
-    {#if o}<span class="dim t12">{plural(o.chats.length, 'chat')} · {plural(o.whatsappItems, 'WhatsApp item')}</span>{/if}
+    {#if o}<span class="dim t12">{plural(withItems.length, 'chat')} · {plural(o.whatsappItems, 'WhatsApp item')}</span>{/if}
   </div>
   <div class="grow"></div>
   <label class="search" style="width:200px"><input bind:value={q} placeholder="Search chats" aria-label="Search chats" /></label>
@@ -41,7 +43,7 @@
       </a>
     {/if}
 
-    {#if o && o.chats.length === 0 && o.unsorted.items === 0}
+    {#if o && withItems.length === 0 && o.unsorted.items === 0}
       <div class="page-in" style="max-width:480px;margin:12vh auto;text-align:center">
         <h2 class="h20">No WhatsApp media yet</h2>
         <p class="dim" style="margin:8px 0 16px">Photos and videos from WhatsApp folders are recognised when you sync a phone or import a folder. They are grouped by chat here.</p>

@@ -309,9 +309,9 @@ pub async fn dispatch(app: &AppHandle, name: &str, args: Value) -> Result<Value,
         "calendar_candidates" => {
             #[derive(serde::Deserialize)]
             #[serde(rename_all = "camelCase")]
-            struct A { source_year: i32, per_slot: usize, orientation: crate::calendar::Orientation }
+            struct A { source_year: i32, target_year: i32, per_slot: usize, orientation: crate::calendar::Orientation }
             let a: A = de(args)?;
-            ser(commands::calendar_candidates(a.source_year, a.per_slot, a.orientation, app.state()).await)
+            ser(commands::calendar_candidates(a.source_year, a.target_year, a.per_slot, a.orientation, app.state()).await)
         }
         "calendar_picks" => {
             #[derive(serde::Deserialize)]

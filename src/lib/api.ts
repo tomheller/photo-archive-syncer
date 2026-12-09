@@ -303,12 +303,13 @@ export const tagsSetAuto = (on: boolean) => invoke<void>('tags_set_auto', { on }
 export const tagsInstall = () => invoke<number>('tags_install');
 export const tagsScan = () => invoke<number>('tags_scan');
 
-export type CalendarCandidate = { id: number; score: number; reasons: string[]; lowRes: boolean; width: number; height: number; takenAtUtc: number };
+export type CalendarCandidate = { id: number; score: number; reasons: string[]; lowRes: boolean; width: number; height: number; takenAtUtc: number; similar: number[] };
 export type CalendarSlot = { month: number; total: number; candidates: CalendarCandidate[] };
+export type CalendarPlan = { slots: CalendarSlot[]; aesthetics: boolean };
 export type CalendarOrientation = 'landscape' | 'portrait' | 'any';
 export type CalendarExport = { folder: string; files: number; missingSlots: number[]; notJpeg: string[]; lowRes: string[] };
 /** Slot 0 is the cover (best of the whole year), 1-12 the months. */
-export const calendarCandidates = (sourceYear: number, perSlot: number, orientation: CalendarOrientation) => invoke<CalendarSlot[]>('calendar_candidates', { sourceYear, perSlot, orientation });
+export const calendarCandidates = (sourceYear: number, targetYear: number, perSlot: number, orientation: CalendarOrientation) => invoke<CalendarPlan>('calendar_candidates', { sourceYear, targetYear, perSlot, orientation });
 export const calendarPicks = (year: number) => invoke<Record<string, number>>('calendar_picks', { year });
 export const calendarSetPick = (year: number, slot: number, assetId: number | null) => invoke<Record<string, number>>('calendar_set_pick', { year, slot, assetId });
 /** Desktop only: asks for a folder, then copies the picks there as 00_Titel, 01_Januar, ... Resolves null if the user backed out. */

@@ -11,6 +11,7 @@
   let orientation = $state<CalendarOrientation>('landscape');
   let perSlot = $state(12);
   let slots = $state<CalendarSlot[]>([]);
+  let aesthetics = $state(true);
   let picks = $state<Record<string, number>>({});
   let busy = $state(false);
   let loaded = $state(false);
@@ -18,17 +19,19 @@
   const source = $derived(target - 1);
   const monthName = (m: number) => (m === 0 ? 'Cover' : new Date(2000, m - 1, 1).toLocaleString('en', { month: 'long' }));
   const filled = $derived(Object.keys(picks).length);
-  // What each empty slot would get: the cover first (it is the strongest photo of the year), then the months, never the same photo twice.
+  // What each empty slot would get: the cover first (it is the strongest photo of the year), then the months. Never the same photo twice,
+  // and photos that look like one already chosen or suggested come last.
   const suggest = $derived.by(() => {
     const taken = new Set(Object.values(picks));
     const out: Record<number, number> = {};
     for (const s of [...slots].sort((a, b) => Number(b.month === 0) - Number(a.month === 0))) {
       if (picks[s.month] != null) continue;
-      const c = s.candidates.find((c) => !taken.has(c.id));
+      const c = s.candidates.find((c) => !taken.has(c.id) && !c.similar.some((o) => taken.has(o))) ?? s.candidates.find((c) => !taken.has(c.id));
       if (c) { out[s.month] = c.id; taken.add(c.id); }
     }
     return out;
   });
+  const lookalike = (c: { id: number; similar: number[] }, slot: number) => !usedIn(c.id, slot) && c.similar.some((o) => Object.entries(picks).some(([k, v]) => v === o && Number(k) !== slot));
   const usedIn = (id: number, slot: number) => { const e = Object.entries(picks).find(([k, v]) => v === id && Number(k) !== slot); return e ? monthName(Number(e[0])) : null; };
   const day = (utc: number) => new Date(utc * 1000).toLocaleDateString('en', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
   const years = $derived([thisYear + 1, thisYear, thisYear - 1, thisYear - 2]);
@@ -37,7 +40,8 @@
   async function load() {
     busy = true;
     try {
-      [slots, picks] = await Promise.all([calendarCandidates(source, perSlot, orientation), calendarPicks(target)]);
+      const [plan, p] = await Promise.all([calendarCandidates(source, target, perSlot, orientation), calendarPicks(target)]);
+      slots = plan.slots; aesthetics = plan.aesthetics; picks = p;
     } catch (e) { toasts.show(String(e)); }
     busy = false; loaded = true;
   }
@@ -85,7 +89,7 @@
     {#if busy && !loaded}
       <p class="dim" style="padding:12vh 0;text-align:center">Looking through {source}… the first time this measures every photo's sharpness, which can take a moment.</p>
     {:else}
-      <p class="dim t12" style="margin-bottom:16px">Photos are ranked by sharpness, exposure, resolution, people and favorites. Shots taken within a minute of each other count once. Your choices are saved in the album “Kalender {target}”.</p>
+      <p class="dim t12" style="margin-bottom:16px">Photos are ranked by sharpness, exposure, resolution, how good they look to the image model, people and favorites. Shots taken within a minute of each other count once, and suggestions avoid photos that look alike.{#if !aesthetics} Install the tagging model in Settings to also rate how good photos look.{/if} Your choices are saved in the album “Kalender {target}”.</p>
       <div class="cgrid">
         {#each slots as s (s.month)}
           {@const chosen = picks[s.month]}
@@ -107,9 +111,9 @@
               <div class="strip">
                 {#each s.candidates as c (c.id)}
                   {@const other = usedIn(c.id, s.month)}
-                  <button class="cand" class:on={shown === c.id} class:used={other != null} title="{day(c.takenAtUtc)} · {why(c)}{other ? ` · already used for ${other}` : ''}" aria-pressed={chosen === c.id} onclick={() => pick(s.month, c.id)} aria-label="Use this photo for {monthName(s.month)}, {day(c.takenAtUtc)}">
+                  <button class="cand" class:on={shown === c.id} class:used={other != null || lookalike(c, s.month)} title="{day(c.takenAtUtc)} · {why(c)}{other ? ` · already used for ${other}` : lookalike(c, s.month) ? ' · looks like another chosen photo' : ''}" aria-pressed={chosen === c.id} onclick={() => pick(s.month, c.id)} aria-label="Use this photo for {monthName(s.month)}, {day(c.takenAtUtc)}">
                     <MediaThumb id={c.id} hasThumb={true} />
-                    {#if other}<span class="lr">in {other.slice(0, 3)}</span>{:else if c.lowRes}<span class="lr">low res</span>{/if}
+                    {#if other}<span class="lr">in {other.slice(0, 3)}</span>{:else if lookalike(c, s.month)}<span class="lr">similar</span>{:else if c.lowRes}<span class="lr">low res</span>{/if}
                   </button>
                 {/each}
               </div>
