@@ -262,4 +262,29 @@ mod tests {
         assert_eq!(crate::albums::list(&conn).unwrap()[0].items, 1);
         assert!(set_pick(&mut conn, 2027, 13, None).is_err());
     }
+
+    #[test]
+    fn export_names_files_in_calendar_order() {
+        let mut conn = db::open_in_memory().unwrap();
+        let lib = std::env::temp_dir().join(format!("pas-cal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&lib);
+        std::fs::create_dir_all(lib.join("originals/a")).unwrap();
+        let t = Utc.with_ymd_and_hms(2026, 3, 5, 12, 0, 0).unwrap().timestamp();
+        let (a, b) = (ins(&conn, t, 4000, 100.0), ins(&conn, t + 86_400 * 40, 1200, 100.0));
+        for (id, name) in [(a, "x.JPG"), (b, "y.heic")] {
+            conn.execute("UPDATE assets SET path = ?2 WHERE id = ?1", params![id, format!("a/{name}")]).unwrap();
+            std::fs::write(lib.join("originals/a").join(name), b"img").unwrap();
+        }
+        conn.execute("UPDATE assets SET width = 1200, height = 800 WHERE id = ?1", [b]).unwrap();
+        set_pick(&mut conn, 2027, 3, Some(a)).unwrap();
+        set_pick(&mut conn, 2027, 0, Some(b)).unwrap();
+        let out = lib.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let r = export(&conn, &lib, 2027, &out).unwrap();
+        assert_eq!(r.files, 2);
+        assert!(out.join("Kalender 2027/00_Titel.heic").is_file() && out.join("Kalender 2027/03_Maerz.jpg").is_file());
+        assert_eq!((r.not_jpeg, r.low_res, r.missing_slots.len()), (vec!["00_Titel.heic".to_string()], vec!["00_Titel.heic".to_string()], 11));
+        assert!(export(&conn, &lib, 2027, &out).unwrap().folder.ends_with("Kalender 2027 (2)"), "never overwrites");
+        let _ = std::fs::remove_dir_all(&lib);
+    }
 }
