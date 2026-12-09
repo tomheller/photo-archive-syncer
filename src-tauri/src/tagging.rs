@@ -117,6 +117,17 @@ pub fn semantic_ids(conn: &Connection, clip: &Clip, phrase: &str, limit: usize) 
     Ok(scored.into_iter().take(limit).filter(|(s, _)| *s >= 0.2).map(|(_, id)| id).collect())
 }
 
+/// For a picture with no confident tag: the few words it is closest to anyway, best first. Empty if it has no embedding yet.
+pub fn closest(conn: &Connection, asset: i64, n: usize) -> Result<Vec<String>> {
+    let Ok(blob) = conn.query_row("SELECT vec FROM image_embeddings WHERE asset_id = ?1", [asset], |r| r.get::<_, Vec<u8>>(0)) else { return Ok(vec![]) };
+    let emb = clip::from_blob(&blob);
+    let mut st = conn.prepare("SELECT tag, vec FROM tag_vocab")?;
+    let mut all: Vec<(f32, String)> = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))?
+        .filter_map(|r| r.ok()).map(|(t, b)| (clip::dot(&emb, &clip::from_blob(&b)), t)).collect();
+    all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    Ok(all.into_iter().take(n).map(|(_, t)| t).collect())
+}
+
 /// The tag a search word means ("dogs" → dog), if any.
 pub fn tag_for_word(w: &str) -> Option<&'static str> {
     let w = w.to_lowercase();

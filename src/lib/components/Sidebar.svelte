@@ -17,6 +17,7 @@
     { href: '/map', label: 'Map', icon: 'pin' },
     { href: '/favorites', label: 'Favorites', icon: 'heart' },
     { href: '/albums', label: 'Albums', icon: 'photo' },
+    { href: '/calendar', label: 'Calendar', icon: 'calendar' },
     { href: '/trips', label: 'Trips', icon: 'map' },
     { href: '/chats', label: 'Chats', icon: 'chat' },
     { href: '/people', label: 'People', icon: 'person' },

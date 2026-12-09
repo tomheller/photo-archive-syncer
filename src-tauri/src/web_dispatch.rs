@@ -306,6 +306,27 @@ pub async fn dispatch(app: &AppHandle, name: &str, args: Value) -> Result<Value,
             let a: A = de(args)?;
             ser(commands::chat_delete(a.id, app.state()))
         }
+        "calendar_candidates" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A { source_year: i32, per_slot: usize, orientation: crate::calendar::Orientation }
+            let a: A = de(args)?;
+            ser(commands::calendar_candidates(a.source_year, a.per_slot, a.orientation, app.state()).await)
+        }
+        "calendar_picks" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A { year: i32 }
+            let a: A = de(args)?;
+            ser(commands::calendar_picks(a.year, app.state()))
+        }
+        "calendar_set_pick" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A { year: i32, slot: u32, asset_id: Option<i64> }
+            let a: A = de(args)?;
+            ser(commands::calendar_set_pick(a.year, a.slot, a.asset_id, app.state()))
+        }
         "health_check" => ser(commands::health_check(app.clone(), app.state())),
         "health_report" => ser(commands::health_report(app.state())),
         "albums_list" => ser(commands::albums_list(app.state())),

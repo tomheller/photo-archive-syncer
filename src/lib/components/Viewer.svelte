@@ -139,9 +139,16 @@
         <h4 class="up" style="margin:20px 0 8px">Trip</h4>
         <a class="t12 triplink" href="/trips/{detail.trip.id}" onclick={onclose}>{detail.trip.name}</a>
       {/if}
-      {#if detail?.tags?.length}
+      {#if detail?.kind === 'photo'}
         <h4 class="up" style="margin:20px 0 8px">Looks like</h4>
-        <div class="fx g4" style="flex-wrap:wrap">{#each detail.tags as t (t)}<a class="chip" href="/search?q={t}" onclick={onclose}>{t}</a>{/each}</div>
+        {#if detail.tags?.length}
+          <div class="fx g4" style="flex-wrap:wrap">{#each detail.tags as t (t)}<a class="chip" href="/search?q={t}" onclick={onclose}>{t}</a>{/each}</div>
+        {:else if detail.weakTags?.length}
+          <div class="fx g4" style="flex-wrap:wrap">{#each detail.weakTags as t (t)}<a class="chip" style="opacity:.7;border-style:dashed" href="/search?q={t}" onclick={onclose}>{t}</a>{/each}</div>
+          <div class="t11 dim" style="margin-top:6px">Nothing stood out clearly; these are the closest matches.</div>
+        {:else}
+          <div class="t12 dim">{detail.scanned ? 'No tags.' : 'Not scanned yet. Install the tagging model and run the scan in Settings.'}</div>
+        {/if}
       {/if}
       {#if detail?.people?.length}
         <h4 class="up" style="margin:20px 0 8px">People</h4>

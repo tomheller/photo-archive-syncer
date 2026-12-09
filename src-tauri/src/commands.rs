@@ -1001,6 +1001,41 @@ pub fn import_folder(path: String, app: AppHandle, state: State<AppState>) -> Cm
     start_job(app, &state, "import_folder", serde_json::json!({ "path": path }), true, work)
 }
 
+/// Ranked candidates for a calendar's cover and twelve months, from the photos of `source_year`. Measures blur first (once per photo).
+#[tauri::command]
+pub async fn calendar_candidates(source_year: i32, per_slot: usize, orientation: crate::calendar::Orientation, state: State<'_, AppState>) -> CmdResult<Vec<crate::calendar::Slot>> {
+    let library = state.library.lock().unwrap().clone();
+    let todo = crate::calendar::unmeasured(&state.reader.lock().unwrap(), source_year).map_err(err)?;
+    if !todo.is_empty() {
+        let measured = tauri::async_runtime::spawn_blocking(move || crate::calendar::measure(&library, &todo)).await.map_err(err)?;
+        crate::calendar::store_sharpness(&mut state.reader.lock().unwrap(), &measured).map_err(err)?;
+    }
+    crate::calendar::candidates(&state.reader.lock().unwrap(), source_year, per_slot.clamp(1, 60), orientation).map_err(err)
+}
+
+/// The photos chosen so far for a calendar year (slot 0 = cover, 1-12 = months).
+#[tauri::command]
+pub fn calendar_picks(year: i32, state: State<AppState>) -> CmdResult<std::collections::BTreeMap<u32, i64>> {
+    crate::calendar::picks(&state.reader.lock().unwrap(), year).map_err(err)
+}
+
+/// Choose (or clear) the photo for one slot. The picks are mirrored into the album "Kalender <year>".
+#[tauri::command]
+pub fn calendar_set_pick(year: i32, slot: u32, asset_id: Option<i64>, state: State<AppState>) -> CmdResult<std::collections::BTreeMap<u32, i64>> {
+    crate::calendar::set_pick(&mut state.reader.lock().unwrap(), year, slot, asset_id).map_err(err)
+}
+
+/// Copy the chosen originals into `<folder>/Kalender <year>/`, named 00_Titel, 01_Januar, ... for uploading in order.
+#[tauri::command]
+pub async fn calendar_export(year: i32, folder: String, state: State<'_, AppState>) -> CmdResult<crate::calendar::ExportResult> {
+    let library = state.library.lock().unwrap().clone();
+    let db_path = state.db_path.clone();
+    tauri::async_runtime::spawn_blocking(move || -> CmdResult<crate::calendar::ExportResult> {
+        let conn = db::open_reader(&db_path).map_err(err)?;
+        crate::calendar::export(&conn, &library, year, &PathBuf::from(folder)).map_err(err)
+    }).await.map_err(err)?
+}
+
 /// Write the chosen originals (ids, or everything a filter shows) into `<folder>/<name>.zip`.
 #[tauri::command]
 pub fn export_zip(ids: Option<Vec<i64>>, filter: Option<crate::query::Filter>, name: String, folder: String, app: AppHandle, state: State<AppState>) -> CmdResult<i64> {

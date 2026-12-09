@@ -7,7 +7,7 @@ import re, pathlib
 root = pathlib.Path(__file__).resolve().parent.parent / 'src-tauri' / 'src'
 src = (root / 'commands.rs').read_text()
 # Commands that take a path on the computer running the app, or touch secrets: never reachable from the network.
-DENY = {'export_zip', 'set_library', 'import_folder', 'takeout_set_inbox', 'chats_resolve', 'chats_resolve_backup',
+DENY = {'export_zip', 'calendar_export', 'set_library', 'import_folder', 'takeout_set_inbox', 'chats_resolve', 'chats_resolve_backup',
         'wa_key_get', 'wa_key_set', 'wa_key_forget', 'wa_key_test'}
 
 def split_params(s):

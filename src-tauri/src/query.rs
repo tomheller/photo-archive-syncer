@@ -381,6 +381,10 @@ pub struct Detail {
     pub media_class: Option<String>,
     /// Automatic tags (see `tagging`), most likely first.
     pub tags: Vec<String>,
+    /// When there is no confident tag: the words the picture is closest to anyway (empty if it was never scanned).
+    pub weak_tags: Vec<String>,
+    /// Whether the picture has been through the tagging scan at all.
+    pub scanned: bool,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -408,7 +412,7 @@ pub fn get_detail(conn: &Connection, id: i64) -> Result<Detail> {
                 id: r.get(0)?, kind: r.get(1)?, path: r.get(2)?, size_bytes: r.get(3)?, width: r.get(4)?, height: r.get(5)?,
                 duration_ms: r.get(6)?, taken_at_utc: r.get(7)?, utc_offset_min: r.get(8)?, taken_at_source: r.get(9)?,
                 lat: r.get(10)?, lon: r.get(11)?, camera_make: r.get(12)?, camera_model: r.get(13)?,
-                favorite: r.get::<_, i64>(14)? != 0, occurrences: vec![], trip: None, people: vec![], media_class: r.get(15)?, tags: vec![],
+                favorite: r.get::<_, i64>(14)? != 0, occurrences: vec![], trip: None, people: vec![], media_class: r.get(15)?, tags: vec![], weak_tags: vec![], scanned: false,
             })
         },
     )?;
@@ -422,6 +426,8 @@ pub fn get_detail(conn: &Connection, id: i64) -> Result<Detail> {
     d.trip = crate::geo::trip_of(conn, id)?.map(|(id, name)| TripRef { id, name });
     d.people = crate::faces::people_in(conn, id)?;
     d.tags = conn.prepare("SELECT tag FROM asset_tags WHERE asset_id = ?1 ORDER BY score DESC")?.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    d.scanned = conn.query_row("SELECT count(*) FROM image_embeddings WHERE asset_id = ?1", [id], |r| r.get::<_, i64>(0))? > 0;
+    if d.tags.is_empty() && d.scanned { d.weak_tags = crate::tagging::closest(conn, id, 3)?; }
     Ok(d)
 }
 

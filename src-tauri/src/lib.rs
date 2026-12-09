@@ -1,5 +1,6 @@
 mod backup;
 mod albums;
+mod calendar;
 mod clip;
 mod tagging;
 mod export;
@@ -97,6 +98,10 @@ pub fn run() {
             commands::album_set_cover,
             commands::health_check,
             commands::health_report,
+            commands::calendar_candidates,
+            commands::calendar_picks,
+            commands::calendar_set_pick,
+            commands::calendar_export,
             commands::export_zip,
             commands::map_clusters,
             commands::search_interpret,
