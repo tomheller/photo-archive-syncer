@@ -268,7 +268,7 @@ fn now() -> i64 {
 fn gps_points(conn: &Connection, only_free: bool) -> Result<Vec<Pt>> {
     let free = if only_free { " AND id NOT IN (SELECT asset_id FROM trip_assets) AND id NOT IN (SELECT asset_id FROM trip_excluded)" } else { "" };
     let mut stmt = conn.prepare(&format!(
-        "SELECT id, taken_at_utc, lat, lon FROM assets WHERE lat IS NOT NULL AND trashed_at IS NULL{free} ORDER BY taken_at_utc, id"
+        "SELECT id, taken_at_utc, lat, lon FROM assets WHERE lat IS NOT NULL AND trashed_at IS NULL AND NOT EXISTS (SELECT 1 FROM occurrences ho JOIN chats hc ON hc.id = ho.chat_id WHERE ho.asset_id = assets.id AND hc.hidden = 1){free} ORDER BY taken_at_utc, id"
     ))?;
     let rows = stmt.query_map([], |r| Ok(Pt { id: r.get(0)?, t: r.get(1)?, lat: r.get(2)?, lon: r.get(3)? }))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -338,7 +338,7 @@ fn attach_in_window(conn: &Connection, trip: i64, start: i64, end: i64) -> Resul
     conn.execute(
         "INSERT OR IGNORE INTO trip_assets (trip_id, asset_id, inferred)
          SELECT ?1, id, lat IS NULL FROM assets
-         WHERE trashed_at IS NULL AND taken_at_utc BETWEEN ?2 AND ?3
+         WHERE trashed_at IS NULL AND NOT EXISTS (SELECT 1 FROM occurrences ho JOIN chats hc ON hc.id = ho.chat_id WHERE ho.asset_id = assets.id AND hc.hidden = 1) AND taken_at_utc BETWEEN ?2 AND ?3
            AND id NOT IN (SELECT asset_id FROM trip_assets) AND id NOT IN (SELECT asset_id FROM trip_excluded)
            AND (lat IS NULL OR NOT EXISTS (SELECT 1 FROM trips t WHERE t.id <> ?1 AND t.locked = 1 AND assets.taken_at_utc BETWEEN t.start_utc AND t.end_utc))",
         params![trip, start, end],
@@ -458,7 +458,7 @@ SELECT t.id, t.name, t.start_utc, t.end_utc, t.auto, t.locked, t.reviewed, t.cov
        coalesce(sum(CASE WHEN a.id IS NOT NULL THEN ta.inferred END), 0), coalesce(max(a.utc_offset_min), 0)
 FROM trips t
 LEFT JOIN trip_assets ta ON ta.trip_id = t.id
-LEFT JOIN assets a ON a.id = ta.asset_id AND a.trashed_at IS NULL";
+LEFT JOIN assets a ON a.id = ta.asset_id AND a.trashed_at IS NULL AND NOT EXISTS (SELECT 1 FROM occurrences ho JOIN chats hc ON hc.id = ho.chat_id WHERE ho.asset_id = a.id AND hc.hidden = 1)";
 
 fn card_from_row(r: &rusqlite::Row) -> rusqlite::Result<TripCard> {
     let places: String = r.get(10)?;

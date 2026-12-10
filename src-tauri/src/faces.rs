@@ -473,7 +473,7 @@ fn cover_of(conn: &Connection, person: i64) -> Result<Option<FaceRef>> {
     // the face the user picked, if it is still theirs and its photo is not in the Trash; otherwise the clearest one
     let sql = format!(
         "SELECT {FACE_COLS} FROM faces f JOIN assets a ON a.id = f.asset_id JOIN people p ON p.id = f.person_id
-         WHERE f.person_id = ?1 AND a.trashed_at IS NULL
+         WHERE f.person_id = ?1 AND a.trashed_at IS NULL AND NOT EXISTS (SELECT 1 FROM occurrences ho JOIN chats hc ON hc.id = ho.chat_id WHERE ho.asset_id = a.id AND hc.hidden = 1)
          ORDER BY (f.id = p.cover_face_id) DESC, f.score * f.w * f.h DESC LIMIT 1"
     );
     Ok(conn.query_row(&sql, [person], |r| face_from_row(r, 0)).ok())
@@ -486,7 +486,7 @@ fn card(conn: &Connection, id: i64, name: Option<String>, faces: i64, photos: i6
 pub fn list_people(conn: &Connection, include_singles: bool) -> Result<PeopleOverview> {
     let mut s = conn.prepare(
         "SELECT p.id, p.name, count(f.id), count(DISTINCT f.asset_id)
-         FROM people p JOIN faces f ON f.person_id = p.id JOIN assets a ON a.id = f.asset_id AND a.trashed_at IS NULL
+         FROM people p JOIN faces f ON f.person_id = p.id JOIN assets a ON a.id = f.asset_id AND a.trashed_at IS NULL AND NOT EXISTS (SELECT 1 FROM occurrences ho JOIN chats hc ON hc.id = ho.chat_id WHERE ho.asset_id = a.id AND hc.hidden = 1)
          WHERE p.hidden = 0 GROUP BY p.id ORDER BY (p.name IS NOT NULL) DESC, count(f.id) DESC",
     )?;
     let rows: Vec<(i64, Option<String>, i64, i64)> = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
@@ -514,26 +514,26 @@ pub fn list_people(conn: &Connection, include_singles: bool) -> Result<PeopleOve
 pub fn get_person(conn: &Connection, id: i64, offset: usize, limit: usize) -> Result<PersonDetail> {
     let name: Option<String> = conn.query_row("SELECT name FROM people WHERE id = ?1", [id], |r| r.get(0))?;
     let (faces, photos): (i64, i64) = conn.query_row(
-        "SELECT count(*), count(DISTINCT f.asset_id) FROM faces f JOIN assets a ON a.id = f.asset_id AND a.trashed_at IS NULL WHERE f.person_id = ?1",
+        "SELECT count(*), count(DISTINCT f.asset_id) FROM faces f JOIN assets a ON a.id = f.asset_id AND a.trashed_at IS NULL AND NOT EXISTS (SELECT 1 FROM occurrences ho JOIN chats hc ON hc.id = ho.chat_id WHERE ho.asset_id = a.id AND hc.hidden = 1) WHERE f.person_id = ?1",
         [id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let (first_utc, last_utc): (Option<i64>, Option<i64>) = conn.query_row(
-        "SELECT min(a.taken_at_utc), max(a.taken_at_utc) FROM faces f JOIN assets a ON a.id = f.asset_id AND a.trashed_at IS NULL WHERE f.person_id = ?1",
+        "SELECT min(a.taken_at_utc), max(a.taken_at_utc) FROM faces f JOIN assets a ON a.id = f.asset_id AND a.trashed_at IS NULL AND NOT EXISTS (SELECT 1 FROM occurrences ho JOIN chats hc ON hc.id = ho.chat_id WHERE ho.asset_id = a.id AND hc.hidden = 1) WHERE f.person_id = ?1",
         [id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let years: Vec<YearCount> = {
         let mut s = conn.prepare(
             "SELECT CAST(strftime('%Y', a.taken_at_utc + a.utc_offset_min * 60, 'unixepoch') AS INTEGER) yr, count(DISTINCT a.id)
-             FROM faces f JOIN assets a ON a.id = f.asset_id AND a.trashed_at IS NULL WHERE f.person_id = ?1 GROUP BY yr ORDER BY yr",
+             FROM faces f JOIN assets a ON a.id = f.asset_id AND a.trashed_at IS NULL AND NOT EXISTS (SELECT 1 FROM occurrences ho JOIN chats hc ON hc.id = ho.chat_id WHERE ho.asset_id = a.id AND hc.hidden = 1) WHERE f.person_id = ?1 GROUP BY yr ORDER BY yr",
         )?;
         let rows = s.query_map([id], |r| Ok(YearCount { year: r.get(0)?, photos: r.get(1)? }))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
     // typicality: similarity of each face to the average of the group
     let mut ranked: Vec<(i64, f32, f64)> = {
-        let mut s = conn.prepare("SELECT f.id, f.embedding, f.score * f.w * f.h FROM faces f JOIN assets a ON a.id = f.asset_id AND a.trashed_at IS NULL WHERE f.person_id = ?1")?;
+        let mut s = conn.prepare("SELECT f.id, f.embedding, f.score * f.w * f.h FROM faces f JOIN assets a ON a.id = f.asset_id AND a.trashed_at IS NULL AND NOT EXISTS (SELECT 1 FROM occurrences ho JOIN chats hc ON hc.id = ho.chat_id WHERE ho.asset_id = a.id AND hc.hidden = 1) WHERE f.person_id = ?1")?;
         let rows: Vec<(i64, Vec<u8>, f64)> = s.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
         let embs: Vec<Vec<f32>> = rows.iter().map(|r| from_blob(&r.1)).collect();
         let mut centroid = vec![0f32; DIM];
@@ -597,7 +597,7 @@ pub fn similar_people(conn: &Connection, id: i64, limit: usize) -> Result<Vec<Si
         // just the card: the full detail ranks every face of the group, far more than is needed here
         let name: Option<String> = conn.query_row("SELECT name FROM people WHERE id = ?1", [pid], |r| r.get(0))?;
         let (faces, photos): (i64, i64) = conn.query_row(
-            "SELECT count(*), count(DISTINCT f.asset_id) FROM faces f JOIN assets a ON a.id = f.asset_id AND a.trashed_at IS NULL WHERE f.person_id = ?1",
+            "SELECT count(*), count(DISTINCT f.asset_id) FROM faces f JOIN assets a ON a.id = f.asset_id AND a.trashed_at IS NULL AND NOT EXISTS (SELECT 1 FROM occurrences ho JOIN chats hc ON hc.id = ho.chat_id WHERE ho.asset_id = a.id AND hc.hidden = 1) WHERE f.person_id = ?1",
             [pid],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;

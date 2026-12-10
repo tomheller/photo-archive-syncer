@@ -295,7 +295,7 @@ pub fn on_this_day(conn: &Connection, today: (i32, u32, u32)) -> Result<Vec<Memo
     let (y, m, d) = today;
     let mut st = conn.prepare(
         "SELECT CAST(strftime('%Y', taken_at_utc + utc_offset_min * 60, 'unixepoch') AS INTEGER) AS yr, count(*)
-         FROM assets WHERE trashed_at IS NULL AND strftime('%m-%d', taken_at_utc + utc_offset_min * 60, 'unixepoch') = ?1
+         FROM assets WHERE trashed_at IS NULL AND NOT EXISTS (SELECT 1 FROM occurrences ho JOIN chats hc ON hc.id = ho.chat_id WHERE ho.asset_id = assets.id AND hc.hidden = 1) AND strftime('%m-%d', taken_at_utc + utc_offset_min * 60, 'unixepoch') = ?1
            AND CAST(strftime('%Y', taken_at_utc + utc_offset_min * 60, 'unixepoch') AS INTEGER) < ?2
            AND (media_class IS NULL OR class_locked = 1)
          GROUP BY yr ORDER BY yr DESC")?;
@@ -303,7 +303,7 @@ pub fn on_this_day(conn: &Connection, today: (i32, u32, u32)) -> Result<Vec<Memo
     let mut out = vec![];
     for (year, count) in years {
         let sample = conn
-            .prepare("SELECT id FROM assets WHERE trashed_at IS NULL AND has_thumb = 1 AND (media_class IS NULL OR class_locked = 1)
+            .prepare("SELECT id FROM assets WHERE trashed_at IS NULL AND NOT EXISTS (SELECT 1 FROM occurrences ho JOIN chats hc ON hc.id = ho.chat_id WHERE ho.asset_id = assets.id AND hc.hidden = 1) AND has_thumb = 1 AND (media_class IS NULL OR class_locked = 1)
                       AND strftime('%Y-%m-%d', taken_at_utc + utc_offset_min * 60, 'unixepoch') = ?1 ORDER BY is_favorite DESC, taken_at_utc LIMIT 4")?
             .query_map([format!("{year:04}-{m:02}-{d:02}")], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
@@ -330,7 +330,7 @@ pub fn map_clusters(conn: &Connection, cell: f64) -> Result<Vec<Cluster>> {
     let mut st = conn.prepare(
         "SELECT avg(lat), avg(lon), count(*), min(lat), max(lat), min(lon), max(lon),
                 max(place), max(CASE WHEN has_thumb = 1 THEN id END)
-         FROM assets WHERE lat IS NOT NULL AND lon IS NOT NULL AND trashed_at IS NULL
+         FROM assets WHERE lat IS NOT NULL AND lon IS NOT NULL AND trashed_at IS NULL AND NOT EXISTS (SELECT 1 FROM occurrences ho JOIN chats hc ON hc.id = ho.chat_id WHERE ho.asset_id = assets.id AND hc.hidden = 1)
          GROUP BY CAST(lat / ?1 + 1000000 AS INTEGER), CAST(lon / ?1 + 1000000 AS INTEGER)")?;
     let rows = st.query_map([cell], |r| {
         let pad = 0.0005_f64.max(cell * 0.02);
@@ -343,7 +343,7 @@ pub fn map_clusters(conn: &Connection, cell: f64) -> Result<Vec<Cluster>> {
 }
 
 pub fn count_items(conn: &Connection) -> Result<i64> {
-    Ok(conn.query_row("SELECT count(*) FROM assets WHERE trashed_at IS NULL", [], |r| r.get(0))?)
+    Ok(conn.query_row("SELECT count(*) FROM assets WHERE trashed_at IS NULL AND NOT EXISTS (SELECT 1 FROM occurrences ho JOIN chats hc ON hc.id = ho.chat_id WHERE ho.asset_id = assets.id AND hc.hidden = 1)", [], |r| r.get(0))?)
 }
 
 #[derive(Debug, Serialize, PartialEq)]

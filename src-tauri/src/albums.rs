@@ -18,9 +18,9 @@ fn now() -> i64 { chrono::Utc::now().timestamp() }
 pub fn list(conn: &Connection) -> Result<Vec<Album>> {
     let mut st = conn.prepare(
         "SELECT a.id, a.name,
-                (SELECT count(*) FROM album_assets x JOIN assets s ON s.id = x.asset_id WHERE x.album_id = a.id AND s.trashed_at IS NULL),
-                coalesce((SELECT s.id FROM assets s WHERE s.id = a.cover_asset_id AND s.has_thumb = 1 AND s.trashed_at IS NULL),
-                         (SELECT s.id FROM album_assets x JOIN assets s ON s.id = x.asset_id WHERE x.album_id = a.id AND s.has_thumb = 1 AND s.trashed_at IS NULL ORDER BY s.taken_at_utc DESC LIMIT 1))
+                (SELECT count(*) FROM album_assets x JOIN assets s ON s.id = x.asset_id WHERE x.album_id = a.id AND s.trashed_at IS NULL AND NOT EXISTS (SELECT 1 FROM occurrences ho JOIN chats hc ON hc.id = ho.chat_id WHERE ho.asset_id = s.id AND hc.hidden = 1)),
+                coalesce((SELECT s.id FROM assets s WHERE s.id = a.cover_asset_id AND s.has_thumb = 1 AND s.trashed_at IS NULL AND NOT EXISTS (SELECT 1 FROM occurrences ho JOIN chats hc ON hc.id = ho.chat_id WHERE ho.asset_id = s.id AND hc.hidden = 1)),
+                         (SELECT s.id FROM album_assets x JOIN assets s ON s.id = x.asset_id WHERE x.album_id = a.id AND s.has_thumb = 1 AND s.trashed_at IS NULL AND NOT EXISTS (SELECT 1 FROM occurrences ho JOIN chats hc ON hc.id = ho.chat_id WHERE ho.asset_id = s.id AND hc.hidden = 1) ORDER BY s.taken_at_utc DESC LIMIT 1))
          FROM albums a ORDER BY a.name COLLATE NOCASE")?;
     let rows = st.query_map([], |r| Ok(Album { id: r.get(0)?, name: r.get(1)?, items: r.get(2)?, cover_id: r.get(3)? }))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

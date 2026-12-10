@@ -486,6 +486,10 @@ mod tests {
         assert_eq!(ids(Filter { chat_id: Some(chat), ..Default::default() }), vec![b], "still in the chat");
         assert!(ids(Filter { only_ids: vec![b], ..Default::default() }).is_empty(), "not in search results");
         assert!(overview(&conn).unwrap().chats[0].hidden);
+        // other surfaces leave it out too
+        conn.execute("UPDATE assets SET lat = 47.0, lon = 11.0, has_thumb = 1", []).unwrap();
+        assert_eq!(crate::query::map_clusters(&conn, 0.1).unwrap().iter().map(|c| c.count).sum::<i64>(), 1);
+        assert_eq!(crate::query::count_items(&conn).unwrap(), 1);
         set_hidden(&conn, chat, false).unwrap();
         assert_eq!(ids(Filter::default()).len(), 2);
     }
