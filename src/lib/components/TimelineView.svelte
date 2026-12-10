@@ -130,6 +130,15 @@
     try { chat = await chats.get(chatId); } catch { chat = null; void goto('/chats'); }
   }
   $effect(() => { if (chatView) untrack(() => void loadChat()); });
+  async function toggleProtected() {
+    if (!chat) return;
+    const on = !chat.protected;
+    await guard(async () => {
+      await chats.setProtected(chat!.id, on);
+      if (on) { toasts.show('Protected. Its photos are now hidden everywhere else, and the chat needs the PIN to open.'); void goto('/chats'); }
+      else { toasts.show('Protection removed. Its photos show in the library again.'); await loadChat(); await library.reload(); }
+    });
+  }
   async function saveChatName() {
     if (!chatRenaming) return;
     const name = chatDraft.trim();
@@ -497,6 +506,7 @@
       {#if chat}
         <button class="btn" onclick={() => { chatDraft = chat!.name; chatRenaming = true; }}>Rename</button>
         <button class="btn" onclick={() => (chatPicker = { kind: 'merge' })}>Merge with…</button>
+        <button class="btn" onclick={toggleProtected}><Icon name="lock" />{chat.protected ? 'Remove PIN protection' : 'Protect with PIN'}</button>
         <button class="btn out-d" onclick={() => (confirmChat = true)}>Delete chat…</button>
       {/if}
       <button class="btn icon" class:on={filterOpen || !!ui.filter.direction || ui.filter.phoneId !== undefined || !!ui.filter.kind} data-filter-btn aria-label="Filter" aria-expanded={filterOpen} title="Filter" onclick={() => (filterOpen = !filterOpen)}><Icon name="filter" /></button>

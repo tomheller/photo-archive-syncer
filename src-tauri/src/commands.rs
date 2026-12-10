@@ -796,6 +796,37 @@ pub fn chat_set_alias(id: i64, alias: String, state: State<AppState>) -> CmdResu
 }
 
 #[tauri::command]
+pub fn pin_status(state: State<AppState>) -> CmdResult<crate::chatlock::PinStatus> {
+    crate::chatlock::status(&state.reader.lock().unwrap()).map_err(err)
+}
+
+#[tauri::command]
+pub fn pin_set(pin: String, current: Option<String>, state: State<AppState>) -> CmdResult<()> {
+    crate::chatlock::set_pin(&state.reader.lock().unwrap(), &pin, current.as_deref()).map_err(err)
+}
+
+#[tauri::command]
+pub fn pin_clear(current: String, state: State<AppState>) -> CmdResult<()> {
+    crate::chatlock::clear_pin(&state.reader.lock().unwrap(), &current).map_err(err)
+}
+
+#[tauri::command]
+pub fn pin_unlock(pin: String, state: State<AppState>) -> CmdResult<()> {
+    crate::chatlock::unlock(&state.reader.lock().unwrap(), &pin).map_err(err)
+}
+
+#[tauri::command]
+pub fn pin_lock() -> CmdResult<()> {
+    crate::chatlock::lock();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn chat_set_protected(id: i64, protected: bool, state: State<AppState>) -> CmdResult<()> {
+    crate::chatlock::set_protected(&state.reader.lock().unwrap(), id, protected).map_err(err)
+}
+
+#[tauri::command]
 pub fn chats_assign(asset_ids: Vec<i64>, chat_id: i64, state: State<AppState>) -> CmdResult<usize> {
     chats::assign(&mut state.reader.lock().unwrap(), &asset_ids, chat_id).map_err(err)
 }

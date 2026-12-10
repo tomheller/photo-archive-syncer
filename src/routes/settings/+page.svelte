@@ -10,6 +10,8 @@
   import { fmtBytes } from '#lib/format';
   import { tagsStatus, tagsSetAuto, tagsInstall, tagsScan, type TagsStatus, healthCheck, healthReport, type HealthReport, inTauri, isWeb, webStatus, webSet, type WebStatus, settingsOverview, backupNow, setLibrary, pickFolder, type SettingsOverview } from '#lib/api';
   import { mockSettings, mockBackup } from '#lib/mock/settings';
+  import { chats } from '#lib/chats';
+  import type { PinStatus } from '#lib/api';
 
   let o = $state<SettingsOverview | null>(null);
   let busy = $state(false);
@@ -39,7 +41,15 @@
   const ranHealth = $derived(jobs.current?.kind === 'health_check' && jobs.current.state === 'done');
   $effect(() => { if (ranHealth) void loadHealth(); });
   const problems = $derived(health ? health.missing + health.changed + health.unreadable : 0);
-  onMount(() => { void loadTags(); void loadHealth(); void load(); void loadFaces(); void loadWeb(); });
+  let pin = $state<PinStatus | null>(null);
+  let pinCur = $state('');
+  let pinNew = $state('');
+  const loadPin = async () => { pin = await chats.pinStatus(); };
+  async function pinDo(f: () => Promise<void>, done: string) {
+    try { await f(); toasts.show(done); pinCur = ''; pinNew = ''; await loadPin(); }
+    catch (e) { toasts.show(String(e instanceof Error ? e.message : e)); }
+  }
+  onMount(() => { void loadPin(); void loadTags(); void loadHealth(); void load(); void loadFaces(); void loadWeb(); });
   async function opt(key: 'auto' | 'paused') {
     if (!fs) return;
     const v = !fs[key];
@@ -96,6 +106,23 @@
           {/each}
         </div>
       </section>
+
+      {#if pin}
+      <section>
+        <h2 class="h15">Private chats</h2>
+        <div class="card">
+          <p class="dim t12">Protect a chat with a PIN from the chat's own page. Its photos and videos then stay out of the library, search, map and the photo calendar, and the chat only opens after the PIN. This hides them from whoever shares this computer; it does not encrypt the files.</p>
+          {#if pin.set}
+            <div class="row"><span class="dim">{pin.protectedChats === 1 ? '1 chat is protected' : `${pin.protectedChats} chats are protected`}</span></div>
+            <div class="row"><span>Current PIN</span><input class="inp" type="password" autocomplete="off" bind:value={pinCur} aria-label="Current PIN" style="width:140px" /></div>
+            <div class="row"><span>New PIN</span><span class="fx ai g8"><input class="inp" type="password" autocomplete="off" bind:value={pinNew} aria-label="New PIN" style="width:140px" /><button class="btn sm pri" disabled={!pinCur || !pinNew} onclick={() => pinDo(() => chats.pinSet(pinNew, pinCur), 'PIN changed.')}>Change PIN</button></span></div>
+            <div class="row"><span class="dim t12">Removing the PIN also ends the protection of every chat.</span><button class="btn sm out-d" disabled={!pinCur} onclick={() => pinDo(() => chats.pinClear(pinCur), 'PIN removed. No chat is protected any more.')}>Remove PIN</button></div>
+          {:else}
+            <div class="row"><span>PIN (4 or more characters)</span><span class="fx ai g8"><input class="inp" type="password" autocomplete="off" bind:value={pinNew} aria-label="New PIN" style="width:140px" /><button class="btn sm pri" disabled={pinNew.length < 4} onclick={() => pinDo(() => chats.pinSet(pinNew, null), 'PIN set. Protect a chat from its page.')}>Set PIN</button></span></div>
+          {/if}
+        </div>
+      </section>
+      {/if}
 
       {#if inTauri && !isWeb}
       <section>

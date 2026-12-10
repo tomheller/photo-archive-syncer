@@ -111,7 +111,8 @@ fn year_bounds(year: i32) -> Result<(i64, i64)> {
 
 const USABLE: &str = "a.kind = 'photo' AND a.trashed_at IS NULL AND a.has_thumb = 1 AND a.media_class IS NULL AND (a.luma IS NULL OR a.luma >= 6)
   AND NOT (EXISTS (SELECT 1 FROM occurrences o WHERE o.asset_id = a.id AND o.wa = 1) AND NOT EXISTS (SELECT 1 FROM occurrences o WHERE o.asset_id = a.id AND o.wa = 0))
-  AND a.taken_at_utc BETWEEN ?1 AND ?2 AND strftime('%Y', a.taken_at_utc + a.utc_offset_min * 60, 'unixepoch') = ?3";
+  AND a.taken_at_utc BETWEEN ?1 AND ?2 AND strftime('%Y', a.taken_at_utc + a.utc_offset_min * 60, 'unixepoch') = ?3
+  AND NOT EXISTS (SELECT 1 FROM occurrences po JOIN chats pc ON pc.id = po.chat_id WHERE po.asset_id = a.id AND pc.protected = 1)";
 
 /// Photos of that year that have no blur measure yet: (id, content hash as hex).
 pub fn unmeasured(conn: &Connection, year: i32) -> Result<Vec<(i64, String)>> {

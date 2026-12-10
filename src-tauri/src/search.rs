@@ -56,7 +56,7 @@ pub fn interpret(conn: &Connection, query: &str) -> Result<Interpretation> {
     let words: Vec<String> = query.split_whitespace().map(|w| w.trim_matches(|c: char| c == ',' || c == '"').to_string()).filter(|w| !w.is_empty()).collect();
     let low: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
     let people = rows(conn, "SELECT id, name FROM people WHERE name IS NOT NULL AND name <> '' AND hidden = 0")?;
-    let chats = rows(conn, "SELECT id, coalesce(nullif(alias, ''), display_name) FROM chats")?;
+    let chats = rows(conn, "SELECT id, coalesce(nullif(alias, ''), display_name) FROM chats WHERE protected = 0")?;
     let trips = rows(conn, "SELECT id, name FROM trips")?;
     let places: Vec<String> = conn
         .prepare("SELECT DISTINCT place FROM assets WHERE place IS NOT NULL UNION SELECT DISTINCT region FROM assets WHERE region IS NOT NULL UNION SELECT DISTINCT country FROM assets WHERE country IS NOT NULL")?
