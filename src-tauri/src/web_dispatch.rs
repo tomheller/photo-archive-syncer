@@ -278,35 +278,12 @@ pub async fn dispatch(app: &AppHandle, name: &str, args: Value) -> Result<Value,
             let a: A = de(args)?;
             ser(commands::chat_set_alias(a.id, a.alias, app.state()))
         }
-        "pin_status" => ser(commands::pin_status(app.state())),
-        "pin_set" => {
+        "chat_set_hidden" => {
             #[derive(serde::Deserialize)]
             #[serde(rename_all = "camelCase")]
-            struct A { pin: String, current: Option<String> }
+            struct A { id: i64, hidden: bool }
             let a: A = de(args)?;
-            ser(commands::pin_set(a.pin, a.current, app.state()))
-        }
-        "pin_clear" => {
-            #[derive(serde::Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct A { current: String }
-            let a: A = de(args)?;
-            ser(commands::pin_clear(a.current, app.state()))
-        }
-        "pin_unlock" => {
-            #[derive(serde::Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct A { pin: String }
-            let a: A = de(args)?;
-            ser(commands::pin_unlock(a.pin, app.state()))
-        }
-        "pin_lock" => ser(commands::pin_lock()),
-        "chat_set_protected" => {
-            #[derive(serde::Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct A { id: i64, protected: bool }
-            let a: A = de(args)?;
-            ser(commands::chat_set_protected(a.id, a.protected, app.state()))
+            ser(commands::chat_set_hidden(a.id, a.hidden, app.state()))
         }
         "chats_assign" => {
             #[derive(serde::Deserialize)]

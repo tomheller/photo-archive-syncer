@@ -77,10 +77,9 @@ impl Filter {
         if self.has_location {
             sql.push_str(" AND lat IS NOT NULL");
         }
-        // Items of a PIN-protected chat only show inside that chat, and only once it is unlocked.
-        match self.chat_id {
-            Some(c) => sql.push_str(&format!(" AND {}", crate::chatlock::chat_visible(c))),
-            None => sql.push_str(&format!(" AND {}", crate::chatlock::hide("assets"))),
+        // Items of a hidden chat only show inside that chat.
+        if self.chat_id.is_none() {
+            sql.push_str(&format!(" AND {}", crate::chats::not_hidden("assets")));
         }
         if self.hide_whatsapp {
             // Hide WhatsApp-only items. A photo that also exists as a camera original stays: it is not just a chat copy.

@@ -1,7 +1,6 @@
 mod backup;
 mod albums;
 mod calendar;
-mod chatlock;
 mod clip;
 mod tagging;
 mod export;
@@ -167,12 +166,7 @@ pub fn run() {
             commands::chat_get,
             commands::chat_create,
             commands::chat_set_alias,
-            commands::pin_status,
-            commands::pin_set,
-            commands::pin_clear,
-            commands::pin_unlock,
-            commands::pin_lock,
-            commands::chat_set_protected,
+            commands::chat_set_hidden,
             commands::chats_assign,
             commands::chats_unassign,
             commands::chats_merge,

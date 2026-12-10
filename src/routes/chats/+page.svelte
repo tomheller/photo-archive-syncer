@@ -18,7 +18,9 @@
   $effect(() => { if (jobs.revision) void load(); });
   // Chats without any item are not worth a card (they stay available when assigning items to a chat).
   const withItems = $derived((o?.chats ?? []).filter((c) => c.items > 0));
-  const list = $derived(withItems.filter((c) => c.name.toLowerCase().includes(q.trim().toLowerCase())));
+  let showHidden = $state(false);
+  const hiddenCount = $derived(withItems.filter((c) => c.hidden).length);
+  const list = $derived(withItems.filter((c) => (showHidden || !c.hidden) && c.name.toLowerCase().includes(q.trim().toLowerCase())));
 </script>
 
 <header class="top">
@@ -27,6 +29,7 @@
     {#if o}<span class="dim t12">{plural(withItems.length, 'chat')} · {plural(o.whatsappItems, 'WhatsApp item')}</span>{/if}
   </div>
   <div class="grow"></div>
+  {#if hiddenCount}<button class="btn" class:on={showHidden} aria-pressed={showHidden} onclick={() => (showHidden = !showHidden)}><Icon name="eyeoff" />{showHidden ? 'Showing' : 'Show'} hidden chats ({hiddenCount})</button>{/if}
   <label class="search" style="width:200px"><input bind:value={q} placeholder="Search chats" aria-label="Search chats" /></label>
   <button class="btn" onclick={() => (resolveOpen = true)}><Icon name="chat" />Match from backup…</button>
 </header>
@@ -52,8 +55,8 @@
 
     <div class="cgrid">
       {#each list as c (c.id)}
-        <a class="ccard" href="/chats/{c.id}" aria-label="{c.name}, {plural(c.items, 'item')}">
-          <div class="cv"><TripCover id={c.coverId} size={256} />{#if c.protected}<span class="lk" title="Protected by PIN"><Icon name="lock" size="l" /></span>{/if}</div>
+        <a class="ccard" class:hid={c.hidden} href="/chats/{c.id}" aria-label="{c.name}, {plural(c.items, 'item')}">
+          <div class="cv"><TripCover id={c.coverId} size={256} />{#if c.hidden}<span class="lk" title="Hidden from the library, search and calendar"><Icon name="eyeoff" size="l" /></span>{/if}</div>
           <div class="fx col g4">
             <h3 class="nm">{c.name}{#if c.isGroup} <span class="chip" style="height:18px;padding:0 6px;font-size:11px">Group</span>{/if}</h3>
             <span class="t12 dim">{plural(c.items, 'item')}{c.latestUtc ? ` · latest ${dateRange(c.latestUtc, c.latestUtc, 0)}` : ''}</span>
@@ -75,6 +78,7 @@
   .cgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 24px 18px; }
   .ccard { text-decoration: none; color: inherit; border-radius: var(--r-card); outline-offset: 4px; display: flex; flex-direction: column; gap: 10px; }
   .ccard:hover .nm { color: var(--accent-text); }
+  .hid .cv { opacity: .6; }
   .lk { position: absolute; right: 8px; top: 8px; display: inline-flex; padding: 6px; border-radius: 999px; background: var(--surface); color: var(--text); box-shadow: var(--shadow-1, 0 1px 3px #0003); }
   .cv { position: relative; aspect-ratio: 4 / 3; border-radius: var(--r-card); overflow: hidden; background: var(--surface-2); }
 </style>

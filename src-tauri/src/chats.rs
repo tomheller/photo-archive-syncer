@@ -16,8 +16,8 @@ pub struct ChatCard {
     pub items: i64,
     pub latest_utc: Option<i64>,
     pub cover_id: Option<i64>,
-    /// Behind the PIN. While locked, the cover is left out.
-    pub protected: bool,
+    /// Its items are kept out of the library, search and calendar.
+    pub hidden: bool,
     /// Phones this chat was seen on.
     pub phones: Vec<String>,
 }
@@ -46,9 +46,9 @@ pub const UNSORTED_FILTER: &str = UNSORTED;
 pub fn overview(conn: &Connection) -> Result<ChatsOverview> {
     let mut stmt = conn.prepare(
         "SELECT c.id, coalesce(c.alias, c.display_name), c.alias, c.is_group, count(DISTINCT a.id), max(a.taken_at_utc),
-                CASE WHEN c.protected = 1 AND ?1 = 0 THEN NULL ELSE (SELECT a2.id FROM occurrences o2 JOIN assets a2 ON a2.id = o2.asset_id
-                  WHERE o2.chat_id = c.id AND a2.trashed_at IS NULL AND a2.kind = 'photo' ORDER BY a2.taken_at_utc DESC LIMIT 1) END,
-                (SELECT group_concat(DISTINCT s.name) FROM occurrences o3 JOIN sources s ON s.id = o3.source_id WHERE o3.chat_id = c.id), c.protected
+                (SELECT a2.id FROM occurrences o2 JOIN assets a2 ON a2.id = o2.asset_id
+                  WHERE o2.chat_id = c.id AND a2.trashed_at IS NULL AND a2.kind = 'photo' ORDER BY a2.taken_at_utc DESC LIMIT 1),
+                (SELECT group_concat(DISTINCT s.name) FROM occurrences o3 JOIN sources s ON s.id = o3.source_id WHERE o3.chat_id = c.id), c.hidden
          FROM chats c
          LEFT JOIN occurrences o ON o.chat_id = c.id
          LEFT JOIN assets a ON a.id = o.asset_id AND a.trashed_at IS NULL
@@ -56,10 +56,10 @@ pub fn overview(conn: &Connection) -> Result<ChatsOverview> {
          ORDER BY max(a.taken_at_utc) IS NULL, max(a.taken_at_utc) DESC, c.id",
     )?;
     let chats = stmt
-        .query_map([crate::chatlock::is_unlocked() as i64], |r| {
+        .query_map([], |r| {
             let phones: Option<String> = r.get(7)?;
             Ok(ChatCard {
-                id: r.get(0)?, name: r.get(1)?, alias: r.get(2)?, is_group: r.get::<_, i64>(3)? != 0, items: r.get(4)?, latest_utc: r.get(5)?, cover_id: r.get(6)?, protected: r.get::<_, i64>(8)? != 0,
+                id: r.get(0)?, name: r.get(1)?, alias: r.get(2)?, is_group: r.get::<_, i64>(3)? != 0, items: r.get(4)?, latest_utc: r.get(5)?, cover_id: r.get(6)?, hidden: r.get::<_, i64>(8)? != 0,
                 phones: phones.map(|p| p.split(',').map(String::from).collect()).unwrap_or_default(),
             })
         })?
@@ -76,6 +76,18 @@ pub fn overview(conn: &Connection) -> Result<ChatsOverview> {
 
 pub fn get_chat(conn: &Connection, id: i64) -> Result<ChatCard> {
     overview(conn)?.chats.into_iter().find(|c| c.id == id).ok_or_else(|| anyhow::anyhow!("Chat not found."))
+}
+
+/// SQL condition: the asset (by table alias or name) is in no hidden chat.
+pub fn not_hidden(asset: &str) -> String {
+    format!("NOT EXISTS (SELECT 1 FROM occurrences ho JOIN chats hc ON hc.id = ho.chat_id WHERE ho.asset_id = {asset}.id AND hc.hidden = 1)")
+}
+
+/// Hide a chat's items from the library, search and calendar (or show them again). They stay in the chat itself.
+pub fn set_hidden(conn: &Connection, id: i64, hidden: bool) -> Result<()> {
+    exists(conn, id)?;
+    conn.execute("UPDATE chats SET hidden = ?2 WHERE id = ?1", params![id, hidden as i64])?;
+    Ok(())
 }
 
 fn in_list(ids: &[i64]) -> (String, Vec<Value>) {
@@ -460,24 +472,21 @@ mod tests {
     }
 
     #[test]
-    fn protected_chat_items_stay_out_of_lists_until_unlocked() {
+    fn hidden_chat_items_stay_out_of_lists_but_show_in_the_chat() {
         let conn = db::open_in_memory().unwrap();
         let src = source(&conn, "P");
         let (a, b) = (asset(&conn, 1, 1), asset(&conn, 2, 2));
         occ(&conn, a, src, "/x/a.jpg", 1);
         occ(&conn, b, src, "/x/b.jpg", 1);
-        let chat = create(&conn, "Secret", false).unwrap();
+        let chat = create(&conn, "Family", false).unwrap();
         conn.execute("UPDATE occurrences SET chat_id = ?1 WHERE asset_id = ?2", params![chat, b]).unwrap();
-        crate::chatlock::set_pin(&conn, "1234", None).unwrap();
-        crate::chatlock::set_protected(&conn, chat, true).unwrap();
+        set_hidden(&conn, chat, true).unwrap();
         let ids = |f: Filter| get_items(&conn, 0, 100, &f).unwrap().into_iter().map(|i| i.id).collect::<Vec<_>>();
         assert_eq!(ids(Filter::default()), vec![a], "not in the library");
-        assert!(ids(Filter { chat_id: Some(chat), ..Default::default() }).is_empty(), "locked");
+        assert_eq!(ids(Filter { chat_id: Some(chat), ..Default::default() }), vec![b], "still in the chat");
         assert!(ids(Filter { only_ids: vec![b], ..Default::default() }).is_empty(), "not in search results");
-        assert!(overview(&conn).unwrap().chats[0].protected);
-        crate::chatlock::unlock(&conn, "1234").unwrap();
-        assert_eq!(ids(Filter { chat_id: Some(chat), ..Default::default() }), vec![b]);
-        assert_eq!(ids(Filter::default()), vec![a], "still not in the library when unlocked");
-        crate::chatlock::lock();
+        assert!(overview(&conn).unwrap().chats[0].hidden);
+        set_hidden(&conn, chat, false).unwrap();
+        assert_eq!(ids(Filter::default()).len(), 2);
     }
 }

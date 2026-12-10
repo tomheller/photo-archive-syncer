@@ -109,8 +109,7 @@ export type InboxItem = { name: string; kind: 'zip' | 'folder'; size: number; mt
 export type TakeoutStatus = { inbox: string; exists: boolean; autoImport: boolean; items: InboxItem[]; lastImportAt: number | null; itemsImported: number };
 export type TakeoutSummary = Summary & { archives: number; withSidecar: number; withoutSidecar: number; skippedTrash: number; favorites: number };
 
-export type ChatCard = { id: number; name: string; alias: string | null; isGroup: boolean; items: number; latestUtc: number | null; coverId: number | null; protected?: boolean; phones: string[] };
-export type PinStatus = { set: boolean; unlocked: boolean; protectedChats: number };
+export type ChatCard = { id: number; name: string; alias: string | null; isGroup: boolean; items: number; latestUtc: number | null; coverId: number | null; hidden?: boolean; phones: string[] };
 export type ChatsOverview = { chats: ChatCard[]; unsorted: { items: number; covers: number[] }; whatsappItems: number };
 export type ResolveSummary = { matched: number; matchedByName: number; ambiguous: number; stillUnsorted: number; chatsCreated: number; backupModified: number | null; forwardColumn?: string | null; forwarded?: number; forwardHint?: string[] };
 
@@ -218,12 +217,7 @@ export const chatSetAlias = (id: number, alias: string) => invoke<void>('chat_se
 export const chatsAssign = (assetIds: number[], chatId: number) => invoke<number>('chats_assign', { assetIds, chatId });
 export const chatsUnassign = (assetIds: number[]) => invoke<number>('chats_unassign', { assetIds });
 export const chatsMerge = (ids: number[]) => invoke<number>('chats_merge', { ids });
-export const pinStatus = () => invoke<PinStatus>('pin_status');
-export const pinSet = (pin: string, current: string | null) => invoke<void>('pin_set', { pin, current });
-export const pinClear = (current: string) => invoke<void>('pin_clear', { current });
-export const pinUnlock = (pin: string) => invoke<void>('pin_unlock', { pin });
-export const pinLock = () => invoke<void>('pin_lock');
-export const chatSetProtected = (id: number, protected_: boolean) => invoke<void>('chat_set_protected', { id, protected: protected_ });
+export const chatSetHidden = (id: number, hidden: boolean) => invoke<void>('chat_set_hidden', { id, hidden });
 export const chatDelete = (id: number) => invoke<void>('chat_delete', { id });
 export type KeyCheck = { ok: boolean; problem: 'notInstalled' | 'locked' | 'notFound' | 'notAKey' | 'other' | null; message: string };
 export type WaKeyState = { reference: string | null; remember: boolean; stored: boolean };
