@@ -125,10 +125,10 @@
       {#if when}
         <dl class="kv">
           <dt>Taken</dt><dd>{when.date}, {when.time}<div class="t11 dim">{DATE_SOURCE[detail?.takenAtSource ?? ''] ?? ''}</div></dd>
-          {#if item.width && item.height}<dt>Size</dt><dd>{item.width} × {item.height}{#if detail} · {fmtBytes(detail.sizeBytes)}{/if}</dd>{/if}
+          {#if item.width && item.height}<dt>Size</dt><dd>{item.width} × {item.height} · {Math.max(0.1, (item.width * item.height) / 1e6).toFixed(1)} MP{#if detail} · {fmtBytes(detail.sizeBytes)}{/if}</dd>{/if}
           {#if detail?.cameraModel}<dt>Camera</dt><dd>{[detail.cameraMake, detail.cameraModel].filter(Boolean).join(' ')}</dd>{/if}
-          {#if detail?.lat != null && detail.lon != null}<dt>Location</dt><dd>{detail.lat.toFixed(4)}, {detail.lon.toFixed(4)}</dd>{/if}
-          {#if detail}<dt>File</dt><dd style="word-break:break-all">{detail.path}</dd>{/if}
+          {#if detail?.lat != null && detail.lon != null}<dt>Location</dt><dd>{#if detail.place}<a class="triplink" href="/search?q={encodeURIComponent(detail.place.split(', ')[0])}" onclick={onclose} title="Search this place">{detail.place}</a>{/if}<div class="t11 dim">{detail.lat.toFixed(4)}, {detail.lon.toFixed(4)}</div></dd>{/if}
+          {#if detail}<dt>File</dt><dd class="t11" style="word-break:break-all">{detail.path}</dd>{/if}
         </dl>
       {/if}
       {#if detail?.mediaClass}
@@ -169,7 +169,12 @@
       {#if detail?.occurrences.length}
         <h4 class="up" style="margin:20px 0 8px">Seen in</h4>
         {#each detail.occurrences as o (o.sourcePath)}
-          <div class="t12" style="padding:4px 0;word-break:break-all">{o.sourceName}{#if o.whatsapp} · WhatsApp{#if o.direction} · {waLabel({ direction: o.direction, owner: o.owner })}{/if}{#if o.chat} · <b>{o.chat}</b>{:else} · no chat yet{/if}{/if}<div class="dim">{o.sourcePath}</div></div>
+          <div class="seen">
+            {#if o.whatsapp && o.chatId != null && o.chat}<a class="triplink t12" href="/chats/{o.chatId}" onclick={onclose}><b>{o.chat}</b></a>
+            {:else if o.whatsapp}<span class="t12 dim">Not in a chat yet</span>{/if}
+            <div class="t12">{o.sourceName}{#if o.whatsapp} · WhatsApp{#if o.direction} · {waLabel({ direction: o.direction, owner: o.owner })}{/if}{/if}</div>
+            <div class="t11 dim" style="word-break:break-all">{o.sourcePath}</div>
+          </div>
         {/each}
       {/if}
     </aside>
@@ -202,6 +207,8 @@
   .fav { color: var(--favorite); }
   .pchip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 3px; border-radius: 999px; background: var(--surface-2); color: inherit; text-decoration: none; }
   .pchip:hover { background: var(--surface-3); }
+  .seen { padding: 6px 0; display: flex; flex-direction: column; gap: 2px; }
+  .seen + .seen { border-top: 1px solid var(--border); }
   .triplink { color: var(--accent); text-decoration: none; } .triplink:hover { text-decoration: underline; }
   .btn { height: 32px; min-width: 32px; padding: 0 8px; gap: 6px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; border: 1px solid transparent; background: none; color: inherit; cursor: pointer; }
   .btn:hover { background: rgba(255,255,255,.1); } .btn.on { background: var(--accent-soft); border-color: var(--accent); }

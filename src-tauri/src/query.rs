@@ -353,6 +353,7 @@ pub struct Occurrence {
     pub source_name: String,
     pub source_path: String,
     pub chat: Option<String>,
+    pub chat_id: Option<i64>,
     pub whatsapp: bool,
     pub direction: Option<String>,
     pub owner: Option<String>,
@@ -376,6 +377,8 @@ pub struct Detail {
     pub lon: Option<f64>,
     pub camera_make: Option<String>,
     pub camera_model: Option<String>,
+    /// "Salzburg, Austria": where it was taken, by name.
+    pub place: Option<String>,
     pub favorite: bool,
     pub occurrences: Vec<Occurrence>,
     pub trip: Option<TripRef>,
@@ -409,23 +412,24 @@ pub struct TripRef {
 pub fn get_detail(conn: &Connection, id: i64) -> Result<Detail> {
     let mut d = conn.query_row(
         "SELECT id, kind, path, size_bytes, width, height, duration_ms, taken_at_utc, utc_offset_min, taken_at_source,
-                lat, lon, camera_make, camera_model, is_favorite, media_class FROM assets WHERE id = ?1",
+                lat, lon, camera_make, camera_model, is_favorite, media_class,
+                nullif(trim(coalesce(place, region, '') || CASE WHEN country IS NOT NULL AND coalesce(place, region) IS NOT NULL THEN ', ' ELSE '' END || coalesce(country, '')), '') FROM assets WHERE id = ?1",
         [id],
         |r| {
             Ok(Detail {
                 id: r.get(0)?, kind: r.get(1)?, path: r.get(2)?, size_bytes: r.get(3)?, width: r.get(4)?, height: r.get(5)?,
                 duration_ms: r.get(6)?, taken_at_utc: r.get(7)?, utc_offset_min: r.get(8)?, taken_at_source: r.get(9)?,
                 lat: r.get(10)?, lon: r.get(11)?, camera_make: r.get(12)?, camera_model: r.get(13)?,
-                favorite: r.get::<_, i64>(14)? != 0, occurrences: vec![], trip: None, people: vec![], media_class: r.get(15)?, tags: vec![], weak_tags: vec![], scanned: false,
+                favorite: r.get::<_, i64>(14)? != 0, occurrences: vec![], trip: None, people: vec![], media_class: r.get(15)?, place: r.get(16)?, tags: vec![], weak_tags: vec![], scanned: false,
             })
         },
     )?;
     let mut stmt = conn.prepare(
-        "SELECT s.kind, s.name, o.source_path, coalesce(c.alias, c.display_name), o.wa, CASE o.from_me WHEN 1 THEN 'sent' WHEN 0 THEN 'received' END, s.owner FROM occurrences o JOIN sources s ON s.id = o.source_id
+        "SELECT s.kind, s.name, o.source_path, coalesce(c.alias, c.display_name), o.wa, CASE o.from_me WHEN 1 THEN 'sent' WHEN 0 THEN 'received' END, s.owner, o.chat_id FROM occurrences o JOIN sources s ON s.id = o.source_id
          LEFT JOIN chats c ON c.id = o.chat_id WHERE o.asset_id = ?1 ORDER BY o.id",
     )?;
     d.occurrences = stmt
-        .query_map([id], |r| Ok(Occurrence { source_kind: r.get(0)?, source_name: r.get(1)?, source_path: r.get(2)?, chat: r.get(3)?, whatsapp: r.get::<_, i64>(4)? != 0, direction: r.get(5)?, owner: r.get(6)? }))?
+        .query_map([id], |r| Ok(Occurrence { source_kind: r.get(0)?, source_name: r.get(1)?, source_path: r.get(2)?, chat: r.get(3)?, whatsapp: r.get::<_, i64>(4)? != 0, direction: r.get(5)?, owner: r.get(6)?, chat_id: r.get(7)? }))?
         .collect::<rusqlite::Result<_>>()?;
     d.trip = crate::geo::trip_of(conn, id)?.map(|(id, name)| TripRef { id, name });
     d.people = crate::faces::people_in(conn, id)?;
@@ -644,7 +648,7 @@ mod tests {
         assert_eq!(set_favorite(&conn, &[1, 3], true).unwrap(), 2);
         let d = get_detail(&conn, 1).unwrap();
         assert!(d.favorite);
-        assert_eq!(d.occurrences, vec![Occurrence { source_kind: "folder".into(), source_name: "/photos".into(), source_path: "/photos/a.jpg".into(), chat: None, whatsapp: false, direction: None, owner: None }]);
+        assert_eq!(d.occurrences, vec![Occurrence { source_kind: "folder".into(), source_name: "/photos".into(), source_path: "/photos/a.jpg".into(), chat: None, chat_id: None, whatsapp: false, direction: None, owner: None }]);
         set_favorite(&conn, &[1], false).unwrap();
         assert!(!get_detail(&conn, 1).unwrap().favorite);
         assert_eq!(set_favorite(&conn, &[], true).unwrap(), 0);

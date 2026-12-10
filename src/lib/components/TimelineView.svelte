@@ -504,6 +504,7 @@
     {/if}
     {#if chatView}
       {#if chat}
+        {#if chat.hidden}<span class="chip" style="flex-shrink:0" title="Its photos are left out of the library, search, map and calendar"><Icon name="eyeoff" />Hidden</span>{/if}
         <button class="btn" onclick={() => { chatDraft = chat!.name; chatRenaming = true; }}>Rename</button>
         <button class="btn" onclick={() => (chatPicker = { kind: 'merge' })}>Merge with…</button>
         <button class="btn" onclick={toggleHidden}><Icon name="eyeoff" />{chat.hidden ? 'Show chat content again' : 'Hide chat content'}</button>

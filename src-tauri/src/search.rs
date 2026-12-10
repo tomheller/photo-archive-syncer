@@ -96,6 +96,7 @@ pub fn interpret(conn: &Connection, query: &str) -> Result<Interpretation> {
     let low: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
     let people = rows(conn, "SELECT id, name FROM people WHERE name IS NOT NULL AND name <> '' AND hidden = 0")?;
     let chats = rows(conn, "SELECT id, coalesce(nullif(alias, ''), display_name) FROM chats WHERE hidden = 0")?;
+    let hidden_chats = rows(conn, "SELECT id, coalesce(nullif(alias, ''), display_name) FROM chats WHERE hidden = 1")?;
     let trips = rows(conn, "SELECT id, name FROM trips")?;
     let places: Vec<String> = conn
         .prepare("SELECT DISTINCT place FROM assets WHERE place IS NOT NULL UNION SELECT DISTINCT region FROM assets WHERE region IS NOT NULL UNION SELECT DISTINCT country FROM assets WHERE country IS NOT NULL")?
@@ -115,7 +116,11 @@ pub fn interpret(conn: &Connection, query: &str) -> Result<Interpretation> {
             }
             "chat" | "in" => match pick(&chats, v) {
                 Some((id, n)) => { f.chat_id = Some(*id); chips.push(Chip { kind: "chat", label: n.clone() }); }
-                None => { f.chat_id = Some(-1); chips.push(miss("chat")); }
+                None => {
+                    f.chat_id = Some(-1);
+                    // A hidden chat is left out of search on purpose; say so rather than "no such chat".
+                    chips.push(match pick(&hidden_chats, v) { Some((_, n)) => Chip { kind: "text", label: format!("“{n}” is a hidden chat") }, None => miss("chat") });
+                }
             },
             "person" | "who" | "people" | "with" => match pick(&people, v) {
                 Some((id, n)) => { if !f.person_ids.contains(id) { f.person_ids.push(*id); } chips.push(Chip { kind: "person", label: n.clone() }); }
