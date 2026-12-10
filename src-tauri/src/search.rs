@@ -52,7 +52,46 @@ fn rows(conn: &Connection, sql: &str) -> Result<Vec<(i64, String)>> {
     Ok(conn.prepare(sql)?.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<_>>()?)
 }
 
+const KEYS: [&str; 18] = ["tag", "chat", "person", "who", "place", "trip", "year", "month", "type", "kind", "is", "name", "file", "in", "tags", "people", "with", "has"];
+
+/// Splits `key:value` terms out of a query. Accepts `tag:beach`, `tag: beach`, `chat:"Family trip"` and a leading
+/// "in" (`in chat:Family`). Returns the terms and what is left of the query.
+fn split_operators(query: &str) -> (Vec<(String, String)>, String) {
+    let mut toks: Vec<String> = vec![];
+    let (mut cur, mut quoted, mut had) = (String::new(), false, false);
+    for ch in query.chars() {
+        match ch {
+            '"' => { quoted = !quoted; had = true; }
+            c if c.is_whitespace() && !quoted => { if had || !cur.is_empty() { toks.push(std::mem::take(&mut cur)); had = false; } }
+            c => cur.push(c),
+        }
+    }
+    if had || !cur.is_empty() { toks.push(cur); }
+    let key_of = |t: &str| t.split_once(':').map(|(k, _)| k.to_lowercase()).filter(|k| KEYS.contains(&k.as_str()));
+    let (mut ops, mut rest) = (vec![], vec![]);
+    let mut i = 0;
+    while i < toks.len() {
+        let t = &toks[i];
+        if t.eq_ignore_ascii_case("in") && toks.get(i + 1).is_some_and(|n| key_of(n).is_some_and(|k| k != "in")) { i += 1; continue; }
+        if let Some(k) = key_of(t) {
+            let mut v = t.split_once(':').map(|x| x.1).unwrap_or("").trim().to_string();
+            if v.is_empty() && toks.get(i + 1).is_some_and(|n| key_of(n).is_none()) { i += 1; v = toks[i].trim().to_string(); }
+            if !v.is_empty() { ops.push((k, v)); i += 1; continue; }
+        }
+        rest.push(if t.contains(' ') { format!("\"{t}\"") } else { t.clone() });
+        i += 1;
+    }
+    (ops, rest.join(" "))
+}
+
+fn pick<'a>(items: &'a [(i64, String)], v: &str) -> Option<&'a (i64, String)> {
+    let v = v.to_lowercase();
+    items.iter().find(|(_, n)| n.to_lowercase() == v).or_else(|| items.iter().find(|(_, n)| n.to_lowercase().contains(&v)))
+}
+
 pub fn interpret(conn: &Connection, query: &str) -> Result<Interpretation> {
+    let (ops, query) = split_operators(query);
+    let query = query.as_str();
     let words: Vec<String> = query.split_whitespace().map(|w| w.trim_matches(|c: char| c == ',' || c == '"').to_string()).filter(|w| !w.is_empty()).collect();
     let low: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
     let people = rows(conn, "SELECT id, name FROM people WHERE name IS NOT NULL AND name <> '' AND hidden = 0")?;
@@ -65,6 +104,57 @@ pub fn interpret(conn: &Connection, query: &str) -> Result<Interpretation> {
 
     let mut f = Filter::default();
     let mut chips = vec![];
+    let cap = |s: &str| s[..1].to_uppercase() + &s[1..];
+    for (k, v) in &ops {
+        let miss = |what: &str| Chip { kind: "text", label: format!("No {what} “{v}”") };
+        match k.as_str() {
+            "tag" | "tags" | "has" => {
+                let t = crate::tagging::tag_for_word(v).map(String::from).unwrap_or_else(|| v.to_lowercase());
+                if crate::tagging::tag_for_word(v).is_none() { chips.push(miss("tag")); } else { chips.push(Chip { kind: "tag", label: cap(&t) }); }
+                if !f.tags.contains(&t) { f.tags.push(t); }
+            }
+            "chat" | "in" => match pick(&chats, v) {
+                Some((id, n)) => { f.chat_id = Some(*id); chips.push(Chip { kind: "chat", label: n.clone() }); }
+                None => { f.chat_id = Some(-1); chips.push(miss("chat")); }
+            },
+            "person" | "who" | "people" | "with" => match pick(&people, v) {
+                Some((id, n)) => { if !f.person_ids.contains(id) { f.person_ids.push(*id); } chips.push(Chip { kind: "person", label: n.clone() }); }
+                None => { f.person_ids.push(-1); chips.push(miss("person")); }
+            },
+            "trip" => match pick(&trips, v) {
+                Some((id, n)) => { f.trip_id = Some(*id); chips.push(Chip { kind: "trip", label: n.clone() }); }
+                None => { f.trip_id = Some(-1); chips.push(miss("trip")); }
+            },
+            "place" => {
+                let lv = v.to_lowercase();
+                match places.iter().find(|p| p.to_lowercase() == lv).or_else(|| places.iter().find(|p| p.to_lowercase().contains(&lv))) {
+                    Some(p) => { f.place = Some(p.clone()); chips.push(Chip { kind: "place", label: p.clone() }); }
+                    None => { f.place = Some(v.clone()); chips.push(miss("place")); }
+                }
+            }
+            "year" => match v.parse::<i32>() {
+                Ok(y) if (1900..=2099).contains(&y) => { f.year = Some(y); chips.push(Chip { kind: "year", label: y.to_string() }); }
+                _ => { f.year = Some(0); chips.push(miss("year")); }
+            },
+            "month" => {
+                let lv = v.to_lowercase();
+                let m = lv.parse::<usize>().ok().filter(|m| (1..=12).contains(m)).or_else(|| MONTHS.iter().position(|m| *m == lv || (lv.len() >= 3 && m.starts_with(&lv))).map(|m| m + 1));
+                match m { Some(m) => { f.month = Some(m as u32); chips.push(Chip { kind: "month", label: cap(MONTHS[m - 1]) }); } None => { f.month = Some(0); chips.push(miss("month")); } }
+            }
+            "type" | "kind" => match v.to_lowercase().trim_end_matches('s') {
+                "video" => { f.kind = Some("video".into()); chips.push(Chip { kind: "kind", label: "Videos".into() }); }
+                "photo" | "picture" | "image" => { f.kind = Some("photo".into()); chips.push(Chip { kind: "kind", label: "Photos".into() }); }
+                _ => chips.push(miss("type")),
+            },
+            "is" => match v.to_lowercase().as_str() {
+                "favorite" | "favourite" | "favorites" | "favourites" => { f.favorites_only = true; chips.push(Chip { kind: "favorites", label: "Favorites".into() }); }
+                "video" => { f.kind = Some("video".into()); chips.push(Chip { kind: "kind", label: "Videos".into() }); }
+                "photo" => { f.kind = Some("photo".into()); chips.push(Chip { kind: "kind", label: "Photos".into() }); }
+                _ => chips.push(miss("filter")),
+            },
+            _ => { f.text.push(v.clone()); chips.push(Chip { kind: "text", label: v.clone() }); } // name / file
+        }
+    }
     let mut i = 0;
     'next: while i < low.len() {
         for len in (1..=3.min(low.len() - i)).rev() {
@@ -179,6 +269,15 @@ mod tests {
         assert_eq!(ids("promenade"), [a], "unmatched words search file names");
         assert_eq!(ids("salzburg promenade"), [a]);
         assert_eq!(ids("nobody"), Vec::<i64>::new());
+        // explicit operators
+        let kinds = |q: &str| interpret(&c, q).unwrap().chips.iter().map(|c| (c.kind, c.label.clone())).collect::<Vec<_>>();
+        assert_eq!(kinds("in chat:Hiking"), [("chat", "Hiking Tirol".to_string())]);
+        assert_eq!(kinds("chat: \"hiking tirol\" year:2019")[1], ("year", "2019".to_string()));
+        assert_eq!(kinds("tag: beach")[0], ("tag", "Beach".to_string()));
+        assert_eq!(ids("year:2019 place:salzburg"), [a, b]);
+        assert_eq!(ids("person:alex"), [d]);
+        assert_eq!(ids("chat:nothere"), Vec::<i64>::new(), "an unknown name matches nothing");
+        assert_eq!(kinds("tag:zzz")[0].0, "text");
         assert_eq!(interpret(&c, "videos hiking").unwrap().chips.iter().map(|c| c.kind).collect::<Vec<_>>(), ["kind", "chat"]);
     }
 }

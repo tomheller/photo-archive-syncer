@@ -470,7 +470,7 @@
     {:else if searchView}
       {#if onsearch}<div class="sbox"><Icon name="search" />
         <!-- svelte-ignore a11y_autofocus -->
-        <input class="sinp" value={searchQuery} oninput={(e) => onsearch?.(e.currentTarget.value)} placeholder="Search names, places, years…" aria-label="Search" autofocus />
+        <input class="sinp" value={searchQuery} oninput={(e) => onsearch?.(e.currentTarget.value)} placeholder="Search names, places, years… or tag:beach in chat:Family" aria-label="Search" autofocus />
         {#if searchQuery}<button class="btn icon ghost sm" aria-label="Clear search" onclick={() => onsearch?.('')}><Icon name="x" /></button>{/if}
       </div>{:else}<a class="btn icon ghost" href={backHref} aria-label="Back"><svg class="i" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg></a><h1 class="h20">{backLabel}</h1>{/if}
       <div class="fx ai g4 chips">{#each searchChips as c, i (i)}<span class="chip" class:faint={c.kind === 'text'} title={c.kind === 'text' ? 'Matched in the file name' : c.kind}>{c.label}</span>{/each}</div>
