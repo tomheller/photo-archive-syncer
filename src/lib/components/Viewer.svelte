@@ -186,7 +186,7 @@
 <style>
   .viewer { position: fixed; inset: 0; z-index: 60; background: #0a0a0a; color: #ecebe8; display: flex; flex-direction: column; outline: none;
     --text: #ecebe8; --text-dim: #a3a29e; --surface-2: #1e1e20; --surface-3: #2a2a2d; --border: #2c2c2f; --favorite: #ff6b81; --accent: #e8b66b; --accent-soft: rgba(232,182,107,.14); }
-  .vbar { position: absolute; top: 0; left: 0; right: 0; z-index: 3; display: flex; align-items: center; gap: 8px; padding: 10px 16px; background: linear-gradient(rgba(10,10,10,.8), transparent); transition: opacity var(--ease-panel, 200ms); }
+  .vbar { position: absolute; top: 0; left: 0; right: 0; z-index: 3; display: flex; align-items: center; gap: 8px; padding: 10px 16px 28px; background: linear-gradient(rgba(10,10,10,.85) 0%, rgba(10,10,10,.6) 55%, transparent); text-shadow: 0 1px 3px rgba(0,0,0,.7); transition: opacity var(--ease-panel, 200ms); }
   .viewer.hide .vbar, .viewer.hide .nav { opacity: 0; pointer-events: none; }
   .viewer.hide { cursor: none; }
   .dupbar { position: absolute; top: 56px; left: 50%; transform: translateX(-50%); z-index: 3; display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-radius: 999px; background: rgba(30,30,32,.92); border: 1px solid #2c2c2f; color: #ecebe8; font-size: 12px; text-decoration: none; transition: opacity var(--ease-panel, 200ms); }
