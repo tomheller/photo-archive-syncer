@@ -127,6 +127,8 @@
           <dt>Taken</dt><dd>{when.date}, {when.time}<div class="t11 dim">{DATE_SOURCE[detail?.takenAtSource ?? ''] ?? ''}</div></dd>
           {#if item.width && item.height}<dt>Size</dt><dd>{item.width} × {item.height} · {Math.max(0.1, (item.width * item.height) / 1e6).toFixed(1)} MP{#if detail} · {fmtBytes(detail.sizeBytes)}{/if}</dd>{/if}
           {#if detail?.cameraModel}<dt>Camera</dt><dd>{[detail.cameraMake, detail.cameraModel].filter(Boolean).join(' ')}</dd>{/if}
+          {#each detail?.shooting ?? [] as [k, v]}<dt>{k}</dt><dd>{v}</dd>{/each}
+          {#if detail?.albums?.length}<dt>Albums</dt><dd>{#each detail.albums as a, i}{#if i}, {/if}<a class="triplink" href="/albums/{a.id}" onclick={onclose}>{a.name}</a>{/each}</dd>{/if}
           {#if detail?.lat != null && detail.lon != null}<dt>Location</dt><dd>{#if detail.place}<a class="triplink" href="/search?q={encodeURIComponent(detail.place.split(', ')[0])}" onclick={onclose} title="Search this place">{detail.place}</a>{/if}<div class="t11 dim">{detail.lat.toFixed(4)}, {detail.lon.toFixed(4)}</div></dd>{/if}
           {#if detail}<dt>File</dt><dd class="t11" style="word-break:break-all">{detail.path}</dd>{/if}
         </dl>

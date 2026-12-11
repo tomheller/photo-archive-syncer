@@ -379,6 +379,10 @@ pub struct Detail {
     pub camera_model: Option<String>,
     /// "Salzburg, Austria": where it was taken, by name.
     pub place: Option<String>,
+    /// Albums this item is in.
+    pub albums: Vec<AlbumRef>,
+    /// Shooting details read from the original file (lens, exposure, ISO...); filled by the command, which knows the library.
+    pub shooting: Vec<(String, String)>,
     pub favorite: bool,
     pub occurrences: Vec<Occurrence>,
     pub trip: Option<TripRef>,
@@ -404,6 +408,13 @@ pub struct PersonInPhoto {
 
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct AlbumRef {
+    pub id: i64,
+    pub name: String,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct TripRef {
     pub id: i64,
     pub name: String,
@@ -420,7 +431,7 @@ pub fn get_detail(conn: &Connection, id: i64) -> Result<Detail> {
                 id: r.get(0)?, kind: r.get(1)?, path: r.get(2)?, size_bytes: r.get(3)?, width: r.get(4)?, height: r.get(5)?,
                 duration_ms: r.get(6)?, taken_at_utc: r.get(7)?, utc_offset_min: r.get(8)?, taken_at_source: r.get(9)?,
                 lat: r.get(10)?, lon: r.get(11)?, camera_make: r.get(12)?, camera_model: r.get(13)?,
-                favorite: r.get::<_, i64>(14)? != 0, occurrences: vec![], trip: None, people: vec![], media_class: r.get(15)?, place: r.get(16)?, tags: vec![], weak_tags: vec![], scanned: false,
+                favorite: r.get::<_, i64>(14)? != 0, occurrences: vec![], trip: None, people: vec![], media_class: r.get(15)?, place: r.get(16)?, albums: vec![], shooting: vec![], tags: vec![], weak_tags: vec![], scanned: false,
             })
         },
     )?;
@@ -431,6 +442,8 @@ pub fn get_detail(conn: &Connection, id: i64) -> Result<Detail> {
     d.occurrences = stmt
         .query_map([id], |r| Ok(Occurrence { source_kind: r.get(0)?, source_name: r.get(1)?, source_path: r.get(2)?, chat: r.get(3)?, whatsapp: r.get::<_, i64>(4)? != 0, direction: r.get(5)?, owner: r.get(6)?, chat_id: r.get(7)? }))?
         .collect::<rusqlite::Result<_>>()?;
+    d.albums = conn.prepare("SELECT a.id, a.name FROM album_assets aa JOIN albums a ON a.id = aa.album_id WHERE aa.asset_id = ?1 ORDER BY a.name COLLATE NOCASE")?
+        .query_map([id], |r| Ok(AlbumRef { id: r.get(0)?, name: r.get(1)? }))?.collect::<rusqlite::Result<_>>()?;
     d.trip = crate::geo::trip_of(conn, id)?.map(|(id, name)| TripRef { id, name });
     d.people = crate::faces::people_in(conn, id)?;
     d.tags = conn.prepare("SELECT tag FROM asset_tags WHERE asset_id = ?1 ORDER BY score DESC")?.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;

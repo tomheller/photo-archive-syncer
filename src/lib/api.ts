@@ -56,7 +56,7 @@ export type Item = {
 export type Detail = {
   id: number; kind: 'photo' | 'video'; path: string; sizeBytes: number; width: number | null; height: number | null;
   durationMs: number | null; takenAtUtc: number; utcOffsetMin: number; takenAtSource: string;
-  lat: number | null; lon: number | null; cameraMake: string | null; cameraModel: string | null; place?: string | null; favorite: boolean;
+  lat: number | null; lon: number | null; cameraMake: string | null; cameraModel: string | null; place?: string | null; albums?: { id: number; name: string }[]; shooting?: [string, string][]; favorite: boolean;
   occurrences: { sourceKind: string; sourceName: string; sourcePath: string; chat?: string | null; chatId?: number | null; whatsapp?: boolean; direction?: 'sent' | 'received' | null; owner?: string | null }[];
   trip?: { id: number; name: string } | null;
   people?: { id: number; name: string | null; face: FaceRef }[];

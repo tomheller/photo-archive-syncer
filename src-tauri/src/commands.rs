@@ -170,7 +170,9 @@ pub fn get_items(offset: i64, limit: i64, filter: Option<query::Filter>, state: 
 pub fn get_item_detail(id: i64, state: State<AppState>) -> CmdResult<query::Detail> {
     let mut d = query::get_detail(&state.reader.lock().unwrap(), id).map_err(err)?;
     // The UI wants a real location for "reveal in folder / copy path".
-    d.path = state.library.lock().unwrap().join("originals").join(&d.path).to_string_lossy().into_owned();
+    let full = state.library.lock().unwrap().join("originals").join(&d.path);
+    if d.kind == "photo" { d.shooting = crate::meta::shooting_details(&full); }
+    d.path = full.to_string_lossy().into_owned();
     Ok(d)
 }
 
