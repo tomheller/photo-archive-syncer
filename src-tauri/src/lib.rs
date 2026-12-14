@@ -21,6 +21,7 @@ mod devices;
 mod geo;
 mod ingest;
 mod meta;
+mod playback;
 mod query;
 mod secrets;
 mod takeout;
@@ -78,6 +79,7 @@ pub fn run() {
             commands::get_sections,
             commands::get_items,
             commands::get_item_detail,
+            commands::video_prepare,
             commands::set_favorite,
             commands::dates_guessed,
             commands::faces_scan,

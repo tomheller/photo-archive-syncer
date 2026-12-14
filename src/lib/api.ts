@@ -132,6 +132,8 @@ export const getSections = (granularity: Granularity, filter: Filter = {}) =>
 export const getItems = (offset: number, limit: number, filter: Filter = {}) =>
   invoke<Item[]>('get_items', { offset, limit, filter });
 export const getDetail = (id: number) => invoke<Detail>('get_item_detail', { id });
+/** Makes a playable H.264 copy of a video this viewer cannot decode; it is then served at `mediaUrl(id) + '/web'`. */
+export const videoPrepare = (id: number) => invoke<void>('video_prepare', { id });
 export const setFavorite = (ids: number[], favorite: boolean) => invoke<number>('set_favorite', { ids, favorite });
 export type GuessedItem = {
   id: number; kind: 'photo' | 'video'; hasThumb: boolean; name: string; takenAtUtc: number; utcOffsetMin: number;

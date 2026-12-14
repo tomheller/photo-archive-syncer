@@ -1389,15 +1389,33 @@ fn mime_for(path: &std::path::Path) -> &'static str {
     }
 }
 
+/// Makes (or finds) the playable H.264 copy of a video the viewer cannot decode; `media://localhost/<id>/web` then serves it.
+#[tauri::command]
+pub fn video_prepare(id: i64, state: State<AppState>) -> CmdResult<()> {
+    let (rel, hash): (String, Vec<u8>) = state.reader.lock().unwrap()
+        .query_row("SELECT path, content_hash FROM assets WHERE id = ?1 AND kind = 'video'", [id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+    let lib = state.library.lock().unwrap().clone();
+    crate::playback::ensure(&lib, &hex, &lib.join("originals").join(rel)).map(|_| ()).map_err(err)
+}
+
 /// `media://localhost/<asset id>` — the original file, with Range support so video can seek.
+/// `<asset id>/web` is the converted copy made by `video_prepare`.
 pub fn media_response(app: &AppHandle, uri_path: &str, range: Option<&str>) -> Response<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
     let status = |s: StatusCode| Response::builder().status(s).body(Vec::new()).unwrap();
-    let Some(id) = uri_path.trim_matches('/').parse::<i64>().ok() else { return status(StatusCode::NOT_FOUND) };
+    let trimmed = uri_path.trim_matches('/');
+    let (id_part, converted) = match trimmed.strip_suffix("/web") { Some(i) => (i, true), None => (trimmed, false) };
+    let Some(id) = id_part.parse::<i64>().ok() else { return status(StatusCode::NOT_FOUND) };
     let state = app.state::<AppState>();
-    let rel: Option<String> = state.reader.lock().unwrap().query_row("SELECT path FROM assets WHERE id = ?1", [id], |r| r.get(0)).ok();
-    let Some(rel) = rel else { return status(StatusCode::NOT_FOUND) };
-    let path = state.library.lock().unwrap().join("originals").join(rel);
+    let row: Option<(String, Vec<u8>)> = state.reader.lock().unwrap().query_row("SELECT path, content_hash FROM assets WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).ok();
+    let Some((rel, hash)) = row else { return status(StatusCode::NOT_FOUND) };
+    let lib = state.library.lock().unwrap().clone();
+    let path = if converted {
+        crate::playback::cache_path(&lib, &hash.iter().map(|b| format!("{b:02x}")).collect::<String>())
+    } else {
+        lib.join("originals").join(rel)
+    };
     let Ok(mut f) = std::fs::File::open(&path) else { return status(StatusCode::NOT_FOUND) };
     let Ok(len) = f.metadata().map(|m| m.len()) else { return status(StatusCode::NOT_FOUND) };
     let base = |s: StatusCode| {

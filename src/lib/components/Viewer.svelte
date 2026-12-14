@@ -5,7 +5,7 @@
   import { library } from '#lib/library.svelte';
   import { people } from '#lib/people.svelte';
   import { toasts } from '#lib/toasts.svelte';
-  import { inTauri, mediaClassSet, mediaUrl, thumbUrl, getDetail, type Detail } from '#lib/api';
+  import { inTauri, mediaClassSet, mediaUrl, videoPrepare, thumbUrl, getDetail, type Detail } from '#lib/api';
   import { fmtBytes, fmtDateTime, DATE_SOURCE, waLabel } from '#lib/format';
 
   type Props = { index: number; trashView?: boolean; onclose: () => void; onindex: (i: number) => void; onfavorite: (id: number, value: boolean) => void; ontrash: (id: number) => void };
@@ -65,8 +65,53 @@
     const n = index + d;
     if (n >= 0 && n < library.total) onindex(n);
   };
+  // Video: a file the engine cannot decode (often HEVC from a phone) gets a converted copy; keys control playback.
+  let vid = $state<HTMLVideoElement | null>(null);
+  let conv = $state<{ id: number; state: 'working' | 'ready' | 'failed'; msg?: string } | null>(null);
+  const SPEEDS = [0.5, 1, 1.5, 2];
+  let speed = $state(Number(localStorage.getItem('pas.vspeed')) || 1);
+  let toast = $state('');
+  let toastT: ReturnType<typeof setTimeout> | undefined;
+  function say(t: string) { toast = t; clearTimeout(toastT); toastT = setTimeout(() => (toast = ''), 1200); }
+  async function convert(id: number) {
+    if (conv?.id === id) return;
+    conv = { id, state: 'working' };
+    try { await videoPrepare(id); if (item?.id === id) conv = { id, state: 'ready' }; }
+    catch (e) { if (item?.id === id) conv = { id, state: 'failed', msg: String(e) }; }
+  }
+  function undecodable() { if (item && item.kind === 'video' && conv?.id !== item.id) void convert(item.id); }
+  function vready() {
+    if (!vid) return;
+    vid.volume = Number(localStorage.getItem('pas.vvol') ?? 1);
+    vid.muted = localStorage.getItem('pas.vmuted') === '1';
+    vid.playbackRate = speed;
+    if (vid.videoWidth === 0) undecodable(); // audio plays but there is no picture: the video codec is unsupported
+  }
+  function vchange() { if (vid) { localStorage.setItem('pas.vvol', String(vid.volume)); localStorage.setItem('pas.vmuted', vid.muted ? '1' : '0'); } }
+  function videoKey(e: KeyboardEvent): boolean {
+    const v = vid;
+    if (!v || item?.kind !== 'video') return false;
+    const seek = (d: number) => { v.currentTime = Math.max(0, Math.min(v.duration || 0, v.currentTime + d)); say(`${d > 0 ? '+' : '−'}${Math.abs(d)} s`); };
+    if (e.key === ' ' || e.key === 'k' || e.key === 'K') { if (v.paused) void v.play(); else v.pause(); say(v.paused ? 'Paused' : 'Playing'); }
+    else if (e.key === 'j' || e.key === 'J') seek(-10);
+    else if (e.key === 'l' || e.key === 'L') seek(10);
+    else if (e.shiftKey && e.key === 'ArrowLeft') seek(-5);
+    else if (e.shiftKey && e.key === 'ArrowRight') seek(5);
+    else if (e.key === 'm' || e.key === 'M') { v.muted = !v.muted; say(v.muted ? 'Muted' : 'Sound on'); }
+    else if (e.key === ',' || e.key === '.') { v.pause(); v.currentTime += e.key === '.' ? 1 / 30 : -1 / 30; }
+    else if (e.key === '<' || e.key === '>') {
+      const i = Math.max(0, SPEEDS.indexOf(speed)) + (e.key === '>' ? 1 : -1);
+      speed = SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, i))];
+      v.playbackRate = speed; localStorage.setItem('pas.vspeed', String(speed)); say(`${speed}×`);
+    } else if (e.key === 'Home') { v.currentTime = 0; }
+    else return false;
+    return true;
+  }
+
   function onkeydown(e: KeyboardEvent) {
     wake();
+    if ((e.target as HTMLElement)?.tagName === 'INPUT' || (e.target as HTMLElement)?.tagName === 'TEXTAREA') return;
+    if (videoKey(e)) { e.preventDefault(); e.stopPropagation(); return; }
     if (e.key === 'Escape') onclose();
     else if (e.key === 'ArrowLeft') go(-1);
     else if (e.key === 'ArrowRight') go(1);
@@ -110,7 +155,16 @@
     {#if !item}
       <span class="spin"></span>
     {:else if item.kind === 'video' && inTauri}
-      {#key item.id}<video src={mediaUrl(item.id)} controls autoplay playsinline poster={item.hasThumb ? thumbUrl(item.id, 1024) : undefined}><track kind="captions" /></video>{/key}
+      {#if conv?.id === item.id && conv.state !== 'ready'}
+        <div class="vmsg">
+          {#if conv.state === 'working'}<span class="spin"></span><div>Making a copy this screen can play…</div><div class="t11 dim">First time only; it can take a minute for a long clip.</div>
+          {:else}<div>This video can’t be played here.</div><div class="t11 dim">{conv.msg}</div>{/if}
+        </div>
+      {:else}
+        {#key item.id + (conv?.id === item.id ? 'w' : 'o')}<video bind:this={vid} src={conv?.id === item.id ? mediaUrl(item.id) + '/web' : mediaUrl(item.id)} controls autoplay playsinline
+          poster={item.hasThumb ? thumbUrl(item.id, 1024) : undefined} onerror={undecodable} onloadedmetadata={vready} onvolumechange={vchange}><track kind="captions" /></video>{/key}
+      {/if}
+      {#if toast}<div class="vtoast" aria-live="polite">{toast}</div>{/if}
     {:else if inTauri}
       {#key item.id}<img src={original} alt="" onerror={() => (fellBack = item.id)} draggable="false" />{/key}
     {:else}
@@ -187,6 +241,8 @@
   .viewer { position: fixed; inset: 0; z-index: 60; background: #0a0a0a; color: #ecebe8; display: flex; flex-direction: column; outline: none;
     --text: #ecebe8; --text-dim: #a3a29e; --surface-2: #1e1e20; --surface-3: #2a2a2d; --border: #2c2c2f; --favorite: #ff6b81; --accent: #e8b66b; --accent-soft: rgba(232,182,107,.14); }
   .vbar { position: absolute; top: 0; left: 0; right: 0; z-index: 3; display: flex; align-items: center; gap: 8px; padding: 10px 16px 28px; background: linear-gradient(rgba(10,10,10,.85) 0%, rgba(10,10,10,.6) 55%, transparent); text-shadow: 0 1px 3px rgba(0,0,0,.7); transition: opacity var(--ease-panel, 200ms); }
+  .vmsg { display: flex; flex-direction: column; align-items: center; gap: 8px; color: #ecebe8; text-align: center; padding: 24px; }
+  .vtoast { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 3; padding: 8px 16px; border-radius: 999px; background: rgba(20,20,22,.8); color: #fff; font-size: 14px; pointer-events: none; }
   .viewer.hide .vbar, .viewer.hide .nav { opacity: 0; pointer-events: none; }
   .viewer.hide { cursor: none; }
   .dupbar { position: absolute; top: 56px; left: 50%; transform: translateX(-50%); z-index: 3; display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-radius: 999px; background: rgba(30,30,32,.92); border: 1px solid #2c2c2f; color: #ecebe8; font-size: 12px; text-decoration: none; transition: opacity var(--ease-panel, 200ms); }

@@ -512,6 +512,13 @@ pub async fn dispatch(app: &AppHandle, name: &str, args: Value) -> Result<Value,
             let a: A = de(args)?;
             Ok(serde_json::json!(commands::cancel_job(a.id, app.state())))
         }
+        "video_prepare" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A { id: i64 }
+            let a: A = de(args)?;
+            ser(commands::video_prepare(a.id, app.state()))
+        }
         _ => Err(format!("unknown or unavailable command: {name}")),
     }
 }
