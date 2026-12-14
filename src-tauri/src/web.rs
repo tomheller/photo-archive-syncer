@@ -115,6 +115,7 @@ fn start(app: &AppHandle, port: u16) -> Result<(), String> {
         .route("/api/invoke/{name}", post(invoke))
         .route("/api/events", get(events))
         .route("/media/{id}", get(media))
+        .route("/media/{id}/web", get(media_web))
         .route("/thumb/{size}/{id}", get(thumb))
         .route("/export", post(export))
         .fallback(static_file)
@@ -230,6 +231,11 @@ async fn media(State(ctx): State<Ctx>, Path(id): Path<String>, headers: HeaderMa
     let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).map(String::from);
     let r = tauri::async_runtime::spawn_blocking(move || commands::media_response(&ctx.app, &id, range.as_deref())).await;
     r.map(into_axum).unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// The converted copy of a video (`video_prepare` makes it).
+async fn media_web(State(ctx): State<Ctx>, Path(id): Path<String>, headers: HeaderMap) -> Response {
+    media(State(ctx), Path(format!("{id}/web")), headers).await
 }
 
 async fn thumb(State(ctx): State<Ctx>, Path((size, id)): Path<(String, String)>) -> Response {

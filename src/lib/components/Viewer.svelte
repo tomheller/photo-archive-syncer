@@ -82,6 +82,7 @@
   function undecodable() { if (item && item.kind === 'video' && conv?.id !== item.id) void convert(item.id); }
   function vready() {
     if (!vid) return;
+    if (!root.contains(document.activeElement)) root.focus(); // the video element was replaced: keep the shortcuts working
     vid.volume = Number(localStorage.getItem('pas.vvol') ?? 1);
     vid.muted = localStorage.getItem('pas.vmuted') === '1';
     vid.playbackRate = speed;
