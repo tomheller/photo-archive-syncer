@@ -189,6 +189,8 @@ pub async fn dispatch(app: &AppHandle, name: &str, args: Value) -> Result<Value,
             let a: A = de(args)?;
             ser(commands::delete_permanently(a.ids, app.state()))
         }
+        "removed_count" => ser(commands::removed_count(app.state())),
+        "removed_allow" => ser(commands::removed_allow(app.state())),
         "list_sources" => ser(commands::list_sources(app.state())),
         "devices_list" => ser(commands::devices_list(app.state())),
         "device_register" => {
@@ -517,7 +519,7 @@ pub async fn dispatch(app: &AppHandle, name: &str, args: Value) -> Result<Value,
             #[serde(rename_all = "camelCase")]
             struct A { id: i64 }
             let a: A = de(args)?;
-            ser(commands::video_prepare(a.id, app.state()))
+            ser(commands::video_prepare(a.id, app.state()).await)
         }
         _ => Err(format!("unknown or unavailable command: {name}")),
     }

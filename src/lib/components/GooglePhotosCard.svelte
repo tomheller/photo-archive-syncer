@@ -87,6 +87,7 @@ WantedBy=timers.target`;
         <div class="stat"><b>{n(s.newAssets)}</b><span class="t12 dim">new</span></div>
         <div class="stat"><b>{n(s.alreadyInLibrary)}</b><span class="t12 dim">already in library</span></div>
         <div class="stat"><b>{n(s.favorites)}</b><span class="t12 dim">favorites imported</span></div>
+        {#if s.skippedRemoved}<div class="stat"><b>{n(s.skippedRemoved)}</b><span class="t12 dim">deleted before, left out</span></div>{/if}
       </div>
       {#if s.failed}<div class="cr warn"><Icon name="phone" /><span>{n(s.failed)} files could not be read. Import again to retry them.</span></div>{/if}
       {#if s.withoutSidecar}<p class="t12 dim">{n(s.withoutSidecar)} files had no info file from Google, so their dates come from the photo itself.</p>{/if}

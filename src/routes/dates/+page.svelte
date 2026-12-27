@@ -48,6 +48,7 @@
     editing = true;
   }
   function shiftDay(d: number) {
+    if (!dDate) return; // the field was cleared
     const t = new Date(dDate + 'T00:00:00Z'); t.setUTCDate(t.getUTCDate() + d);
     dDate = t.toISOString().slice(0, 10);
   }

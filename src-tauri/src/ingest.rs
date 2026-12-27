@@ -7,7 +7,7 @@ use crate::meta::{self, Kind, Meta};
 use crate::thumbs;
 use anyhow::{Context, Result};
 use rayon::prelude::*;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -28,9 +28,14 @@ pub struct Summary {
     pub new_assets: usize,
     /// Exact copies of something already in the library: recorded as an extra occurrence, no second file.
     pub already_in_library: usize,
+    /// Left out because the user deleted these files permanently before.
+    pub skipped_removed: usize,
     pub thumb_failures: usize,
     pub failed: usize,
     pub errors: Vec<String>,
+    /// Source paths of the failed files (complete, unlike `errors`), so a phone sync can try them again.
+    #[serde(skip)]
+    pub failed_paths: Vec<String>,
     pub cancelled: bool,
 }
 
@@ -64,7 +69,7 @@ struct Entry {
 enum Prepared {
     Dup { entry: Entry, hash: [u8; 32] },
     New { entry: Entry, hash: [u8; 32], meta: Meta, date: ResolvedDate, has_thumb: bool },
-    Failed { error: String },
+    Failed { source_path: String, error: String },
     /// Cancelled before this file was touched; it is simply picked up again next time.
     Skipped,
 }
@@ -114,7 +119,9 @@ pub fn import_folder(
         on_progress(Progress { done, total });
     }
     let _ = fs::remove_dir_all(&staging);
-    conn.execute("UPDATE sources SET last_sync_at = ?1 WHERE id = ?2", params![now(), source_id])?;
+    if !summary.cancelled {
+        conn.execute("UPDATE sources SET last_sync_at = ?1 WHERE id = ?2", params![now(), source_id])?;
+    }
     Ok(summary)
 }
 
@@ -191,7 +198,7 @@ pub fn import_remote(
             }
             match (ok, meta::kind_of(&dest)) {
                 (Ok(()), Some(kind)) => entries.push(Entry { path: dest, source_path: f.path, kind, size: f.size, mtime: f.mtime, sidecar: f.sidecar }),
-                (Err(e), _) => prepared.push(Prepared::Failed { error: format!("{}: {e:#}", f.path) }),
+                (Err(e), _) => prepared.push(Prepared::Failed { error: format!("{}: {e:#}", f.path), source_path: f.path }),
                 (Ok(()), None) => {}
             }
         }
@@ -210,7 +217,7 @@ pub fn import_remote(
 }
 
 fn known_hashes(conn: &Connection) -> Result<HashSet<[u8; 32]>> {
-    let mut stmt = conn.prepare("SELECT content_hash FROM assets")?;
+    let mut stmt = conn.prepare("SELECT content_hash FROM assets UNION ALL SELECT content_hash FROM removed_assets WHERE allowed = 0 OR merged_into IS NOT NULL")?;
     let rows = stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
     Ok(rows.filter_map(|r| r.ok()).filter_map(|v| <[u8; 32]>::try_from(v.as_slice()).ok()).collect())
 }
@@ -242,12 +249,14 @@ fn prepare(entry: Entry, library: &Path, known: &HashSet<[u8; 32]>, cancel: &Ato
     }
     let hash = match hash_file(&entry.path) {
         Ok(h) => h,
-        Err(e) => return Prepared::Failed { error: format!("{}: {e:#}", entry.path.display()) },
+        Err(e) => return Prepared::Failed { error: format!("{}: {e:#}", entry.path.display()), source_path: entry.source_path },
     };
     if known.contains(&hash) {
         return Prepared::Dup { entry, hash };
     }
-    let meta = meta::extract(&entry.path, entry.kind);
+    // A damaged file can make a decoder panic. That must cost this file its details or preview, not end the import.
+    let guarded = |f: &dyn Fn() -> bool| std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(false);
+    let meta = std::panic::catch_unwind(|| meta::extract(&entry.path, entry.kind)).unwrap_or_default();
     let name = entry.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut date = dates::resolve(meta.exif_stamp, meta.video_stamp, &name, entry.mtime);
     if meta.exif_stamp.is_none() {
@@ -258,16 +267,18 @@ fn prepare(entry: Entry, library: &Path, known: &HashSet<[u8; 32]>, cancel: &Ato
         }
     }
     let hex = hex(&hash);
-    let has_thumb = match entry.kind {
-        Kind::Photo => thumbs::generate_photo(&entry.path, library, &hex, meta.orientation),
-        Kind::Video => thumbs::generate_video(&entry.path, library, &hex),
-    }
-    .is_ok();
+    let has_thumb = guarded(&|| {
+        match entry.kind {
+            Kind::Photo => thumbs::generate_photo(&entry.path, library, &hex, meta.orientation),
+            Kind::Video => thumbs::generate_video(&entry.path, library, &hex),
+        }
+        .is_ok()
+    });
     // Stage a copy named by hash; the writer renames it into place (or deletes it if it turns out to be a dup).
     let staged = library.join(".staging").join(&hex);
     if let Err(e) = fs::copy(&entry.path, &staged).and_then(|_| File::open(&staged)?.sync_all()) {
         let _ = fs::remove_file(&staged);
-        return Prepared::Failed { error: format!("{}: copy failed: {e}", entry.path.display()) };
+        return Prepared::Failed { error: format!("{}: copy failed: {e}", entry.path.display()), source_path: entry.source_path };
     }
     Prepared::New { entry, hash, meta, date, has_thumb }
 }
@@ -277,24 +288,30 @@ fn commit_batch(conn: &mut Connection, library: &Path, source_id: i64, batch: Ve
     for p in batch {
         match p {
             Prepared::Skipped => {}
-            Prepared::Failed { error } => {
+            Prepared::Failed { source_path, error } => {
                 s.failed += 1;
+                s.failed_paths.push(source_path);
                 if s.errors.len() < 50 {
                     s.errors.push(error);
                 }
             }
             Prepared::Dup { entry, hash } => {
-                link_existing(&tx, source_id, &entry, &hash)?;
-                s.already_in_library += 1;
+                match link_existing(&tx, source_id, &entry, &hash)? {
+                    Link::Removed => s.skipped_removed += 1,
+                    _ => s.already_in_library += 1,
+                }
             }
             Prepared::New { entry, hash, meta, date, has_thumb } => {
                 let hex = hex(&hash);
                 let staged = library.join(".staging").join(&hex);
                 // A twin earlier in this same batch may have been inserted already.
-                if link_existing(&tx, source_id, &entry, &hash)? {
-                    let _ = fs::remove_file(&staged);
-                    s.already_in_library += 1;
-                    continue;
+                match link_existing(&tx, source_id, &entry, &hash)? {
+                    Link::New => {}
+                    found => {
+                        let _ = fs::remove_file(&staged);
+                        if found == Link::Removed { s.skipped_removed += 1 } else { s.already_in_library += 1 }
+                        continue;
+                    }
                 }
                 let rel = place_file(library, &staged, &entry.path, &hex, date)?;
                 let sc = entry.sidecar.clone().unwrap_or_default();
@@ -304,10 +321,12 @@ fn commit_batch(conn: &mut Connection, library: &Path, source_id: i64, batch: Ve
                     _ => (None, None, None),
                 };
                 tx.execute(
-                    "INSERT INTO assets (kind, path, size_bytes, content_hash, width, height, duration_ms, orientation,
+                    // Ids are never reused: thumbnails are cached by id, and dismissed duplicate pairs are remembered by id.
+                    "INSERT INTO assets (id, kind, path, size_bytes, content_hash, width, height, duration_ms, orientation,
                         taken_at_utc, utc_offset_min, taken_at_source, lat, lon, geo_source, camera_make, camera_model,
                         imported_at, has_thumb)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+                     VALUES (1 + max(coalesce((SELECT max(id) FROM assets), 0), coalesce((SELECT max(asset_id) FROM removed_assets), 0)),
+                        ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
                     params![
                         entry.kind.as_str(), rel, entry.size as i64, hash.as_slice(),
                         meta.width, meta.height, meta.duration_ms, meta.orientation,
@@ -332,10 +351,34 @@ fn commit_batch(conn: &mut Connection, library: &Path, source_id: i64, batch: Ve
     Ok(())
 }
 
-/// If an asset with this hash exists, record the occurrence and return true.
-fn link_existing(tx: &rusqlite::Transaction, source_id: i64, entry: &Entry, hash: &[u8; 32]) -> Result<bool> {
-    let id: Option<i64> =
-        tx.query_row("SELECT id FROM assets WHERE content_hash = ?1", [hash.as_slice()], |r| r.get(0)).ok();
+#[derive(Debug, PartialEq)]
+enum Link {
+    New,
+    /// Recorded as another occurrence of something in the library.
+    Linked,
+    /// Deleted permanently before: left out.
+    Removed,
+}
+
+/// If these bytes are known already, record where they were seen. A copy that was merged into another one counts as that one.
+fn link_existing(tx: &rusqlite::Transaction, source_id: i64, entry: &Entry, hash: &[u8; 32]) -> Result<Link> {
+    let mut id: Option<i64> = tx.query_row("SELECT id FROM assets WHERE content_hash = ?1", [hash.as_slice()], |r| r.get(0)).optional()?;
+    if id.is_none() {
+        let gone: Option<(Option<i64>, bool)> =
+            tx.query_row("SELECT merged_into, allowed FROM removed_assets WHERE content_hash = ?1", [hash.as_slice()], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        match gone {
+            Some((Some(kept), _)) => id = Some(kept),
+            Some((None, false)) => {
+                tx.execute(
+                    "INSERT OR IGNORE INTO removed_files (source_id, source_path, source_size, source_mtime) VALUES (?1,?2,?3,?4)",
+                    params![source_id, entry.source_path, entry.size as i64, entry.mtime],
+                )?;
+                return Ok(Link::Removed);
+            }
+            Some((None, true)) | None => {}
+        }
+    }
+    let id = match id { Some(i) => Some(crate::dedupe::kept_copy(tx, i)?), None => None };
     match id {
         Some(id) => {
             insert_occurrence(tx, id, source_id, entry)?;
@@ -358,9 +401,9 @@ fn link_existing(tx: &rusqlite::Transaction, source_id: i64, entry: &Entry, hash
                     )?;
                 }
             }
-            Ok(true)
+            Ok(Link::Linked)
         }
-        None => Ok(false),
+        None => Ok(Link::New),
     }
 }
 
@@ -411,7 +454,10 @@ fn upsert_source(conn: &Connection, kind: &str, name: &str) -> Result<i64> {
 }
 
 fn known_occurrences(conn: &Connection, source_id: i64) -> Result<HashSet<(String, i64, i64)>> {
-    let mut stmt = conn.prepare("SELECT source_path, source_size, source_mtime FROM occurrences WHERE source_id = ?1")?;
+    let mut stmt = conn.prepare(
+        "SELECT source_path, source_size, source_mtime FROM occurrences WHERE source_id = ?1
+         UNION ALL SELECT source_path, source_size, source_mtime FROM removed_files WHERE source_id = ?1",
+    )?;
     let rows = stmt.query_map([source_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     Ok(rows.filter_map(|r| r.ok()).collect())
 }
@@ -571,5 +617,68 @@ mod tests {
         let s2 = run(&mut conn, lib.path(), src.path());
         assert_eq!(count(&conn, "assets"), (BATCH * 2 + 3) as i64);
         assert_eq!(s2.skipped_unchanged as i64, partial);
+    }
+
+    fn trash(conn: &Connection, id: i64) {
+        conn.execute("UPDATE assets SET trashed_at = 1 WHERE id = ?1", [id]).unwrap();
+    }
+
+    #[test]
+    fn permanently_deleted_files_stay_deleted_until_allowed_again() {
+        let (src, other, lib) = (TempDir::new().unwrap(), TempDir::new().unwrap(), TempDir::new().unwrap());
+        write_jpeg(&src.path().join("a.jpg"), 10);
+        write_jpeg(&src.path().join("b.jpg"), 99);
+        let mut conn = db::open_in_memory().unwrap();
+        run(&mut conn, lib.path(), src.path());
+        let id: i64 = conn.query_row("SELECT max(id) FROM assets", [], |r| r.get(0)).unwrap();
+        let name: String = conn.query_row("SELECT source_path FROM occurrences WHERE asset_id = ?1", [id], |r| r.get(0)).unwrap();
+        trash(&conn, id);
+        crate::query::delete_permanently(&mut conn, lib.path(), &[id]).unwrap();
+
+        // the same folder: not even read again; the same bytes elsewhere: recognised and left out
+        let s = run(&mut conn, lib.path(), src.path());
+        assert_eq!((s.new_assets, s.skipped_unchanged, count(&conn, "assets")), (0, 2, 1));
+        fs::copy(&name, other.path().join("copy.jpg")).unwrap();
+        let s = run(&mut conn, lib.path(), other.path());
+        assert_eq!((s.new_assets, s.already_in_library, s.skipped_removed), (0, 0, 1));
+        assert_eq!(run(&mut conn, lib.path(), other.path()).skipped_unchanged, 1, "and remembered by its path from then on");
+
+        assert_eq!(crate::query::removed_count(&conn).unwrap(), 1);
+        assert_eq!(crate::query::removed_allow(&mut conn).unwrap(), 1);
+        assert_eq!(run(&mut conn, lib.path(), src.path()).new_assets, 1, "allowed again");
+        let new_id: i64 = conn.query_row("SELECT max(id) FROM assets", [], |r| r.get(0)).unwrap();
+        assert!(new_id > id, "an id is never reused");
+        // and it can be deleted for good once more
+        trash(&conn, new_id);
+        crate::query::delete_permanently(&mut conn, lib.path(), &[new_id]).unwrap();
+        assert_eq!(run(&mut conn, lib.path(), src.path()).new_assets, 0);
+    }
+
+    #[test]
+    fn a_merged_away_copy_seen_again_belongs_to_the_kept_one() {
+        let (src, again, third, lib) = (TempDir::new().unwrap(), TempDir::new().unwrap(), TempDir::new().unwrap(), TempDir::new().unwrap());
+        write_jpeg(&src.path().join("a.jpg"), 10);
+        write_jpeg(&src.path().join("b.jpg"), 99);
+        let mut conn = db::open_in_memory().unwrap();
+        run(&mut conn, lib.path(), src.path());
+        conn.execute("INSERT INTO dup_groups (id, tier, status, created_at) VALUES (1,'very','open',0)", []).unwrap();
+        conn.execute("INSERT INTO dup_members (group_id, asset_id, is_primary) VALUES (1,1,1),(1,2,0)", []).unwrap();
+        let loser: String = conn.query_row("SELECT source_path FROM occurrences WHERE asset_id = 2", [], |r| r.get(0)).unwrap();
+        crate::dedupe::merge_group(&mut conn, 1, 1).unwrap();
+
+        let owner = |conn: &Connection, like: &str| -> i64 { conn.query_row("SELECT asset_id FROM occurrences WHERE source_path LIKE ?1", [format!("%{like}")], |r| r.get(0)).unwrap() };
+        fs::copy(&loser, again.path().join("again.jpg")).unwrap();
+        assert_eq!(run(&mut conn, lib.path(), again.path()).already_in_library, 1);
+        assert_eq!(owner(&conn, "again.jpg"), 1, "while the copy is in the trash");
+        crate::query::delete_permanently(&mut conn, lib.path(), &[2]).unwrap();
+        fs::copy(&loser, third.path().join("third.jpg")).unwrap();
+        let s = run(&mut conn, lib.path(), third.path());
+        assert_eq!((s.already_in_library, s.skipped_removed, s.new_assets), (1, 0, 0));
+        assert_eq!(owner(&conn, "third.jpg"), 1, "and after it was purged");
+        // once the kept copy is deleted for good too, nothing comes back
+        trash(&conn, 1);
+        crate::query::delete_permanently(&mut conn, lib.path(), &[1]).unwrap();
+        for d in [&src, &again, &third] { assert_eq!(run(&mut conn, lib.path(), d.path()).new_assets, 0); }
+        assert_eq!(count(&conn, "assets"), 0);
     }
 }

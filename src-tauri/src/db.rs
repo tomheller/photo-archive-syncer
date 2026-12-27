@@ -4,7 +4,7 @@ use anyhow::Result;
 use rusqlite::Connection;
 use std::path::Path;
 
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql"), include_str!("../migrations/0002_dedupe.sql"), include_str!("../migrations/0003_trips.sql"), include_str!("../migrations/0004_chats.sql"), include_str!("../migrations/0005_wa_folders.sql"), include_str!("../migrations/0006_direction.sql"), include_str!("../migrations/0007_owner.sql"), include_str!("../migrations/0008_faces.sql"), include_str!("../migrations/0009_person_cover.sql"), include_str!("../migrations/0010_media_class.sql"), include_str!("../migrations/0011_forwarded.sql"), include_str!("../migrations/0012_luma.sql"), include_str!("../migrations/0013_places.sql"), include_str!("../migrations/0014_albums.sql"), include_str!("../migrations/0015_tags.sql"), include_str!("../migrations/0016_sharpness.sql"), include_str!("../migrations/0017_aesthetic.sql"), include_str!("../migrations/0018_chat_protected.sql"), include_str!("../migrations/0019_chat_hidden.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql"), include_str!("../migrations/0002_dedupe.sql"), include_str!("../migrations/0003_trips.sql"), include_str!("../migrations/0004_chats.sql"), include_str!("../migrations/0005_wa_folders.sql"), include_str!("../migrations/0006_direction.sql"), include_str!("../migrations/0007_owner.sql"), include_str!("../migrations/0008_faces.sql"), include_str!("../migrations/0009_person_cover.sql"), include_str!("../migrations/0010_media_class.sql"), include_str!("../migrations/0011_forwarded.sql"), include_str!("../migrations/0012_luma.sql"), include_str!("../migrations/0013_places.sql"), include_str!("../migrations/0014_albums.sql"), include_str!("../migrations/0015_tags.sql"), include_str!("../migrations/0016_sharpness.sql"), include_str!("../migrations/0017_aesthetic.sql"), include_str!("../migrations/0018_chat_protected.sql"), include_str!("../migrations/0019_chat_hidden.sql"), include_str!("../migrations/0020_removed.sql")];
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
@@ -24,6 +24,7 @@ pub fn open_in_memory() -> Result<Connection> {
 /// A second connection for readers (WAL allows readers alongside the single writer).
 pub fn open_reader(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
+    conn.pragma_update(None, "foreign_keys", "ON")?; // the UI also edits and deletes through this one
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     Ok(conn)
 }

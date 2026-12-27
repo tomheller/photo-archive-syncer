@@ -62,6 +62,7 @@ pub struct SidecarSummary {
     pub trips: usize,
     pub chats: usize,
     pub sources: usize,
+    pub albums: usize,
 }
 
 fn write_lines(path: &Path, rows: Vec<serde_json::Value>) -> Result<usize> {
@@ -106,16 +107,39 @@ pub fn export_sidecar(conn: &Connection, library: &Path) -> Result<SidecarSummar
     }
     s.trips = write_lines(&d.join("trips.jsonl"), lines)?;
 
-    let mut st = conn.prepare("SELECT jid, display_name, alias, is_group FROM chats ORDER BY id")?;
-    let rows = st.query_map([], |r| Ok(serde_json::json!({ "jid": r.get::<_, Option<String>>(0)?, "name": r.get::<_, String>(1)?, "alias": r.get::<_, Option<String>>(2)?, "isGroup": r.get::<_, i64>(3)? != 0 })))?;
+    let mut st = conn.prepare("SELECT jid, display_name, alias, is_group, hidden, coalesce(jid, 'manual:' || id) FROM chats ORDER BY id")?;
+    let rows = st.query_map([], |r| Ok(serde_json::json!({ "jid": r.get::<_, Option<String>>(0)?, "name": r.get::<_, String>(1)?, "alias": r.get::<_, Option<String>>(2)?, "isGroup": r.get::<_, i64>(3)? != 0, "hidden": r.get::<_, i64>(4)? != 0, "key": r.get::<_, String>(5)? })))?;
     s.chats = write_lines(&d.join("chats.jsonl"), rows.collect::<rusqlite::Result<_>>()?)?;
-    let mut st = conn.prepare("SELECT a.content_hash, c.jid, o.from_me FROM occurrences o JOIN assets a ON a.id = o.asset_id JOIN chats c ON c.id = o.chat_id ORDER BY o.id")?;
-    let rows = st.query_map([], |r| Ok(serde_json::json!({ "hash": hex(r.get(0)?), "chat": r.get::<_, Option<String>>(1)?, "fromMe": r.get::<_, Option<i64>>(2)? })))?;
+    let mut st = conn.prepare("SELECT a.content_hash, c.jid, o.from_me, coalesce(c.jid, 'manual:' || c.id) FROM occurrences o JOIN assets a ON a.id = o.asset_id JOIN chats c ON c.id = o.chat_id ORDER BY o.id")?;
+    let rows = st.query_map([], |r| Ok(serde_json::json!({ "hash": hex(r.get(0)?), "chat": r.get::<_, Option<String>>(1)?, "fromMe": r.get::<_, Option<i64>>(2)?, "chatKey": r.get::<_, String>(3)? })))?;
     write_lines(&d.join("chat_items.jsonl"), rows.collect::<rusqlite::Result<_>>()?)?;
 
     let mut st = conn.prepare("SELECT kind, name, owner FROM sources ORDER BY id")?;
     let rows = st.query_map([], |r| Ok(serde_json::json!({ "kind": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "owner": r.get::<_, Option<String>>(2)? })))?;
     s.sources = write_lines(&d.join("sources.jsonl"), rows.collect::<rusqlite::Result<_>>()?)?;
+
+    let mut st = conn.prepare("SELECT al.id, al.name, (SELECT content_hash FROM assets WHERE id = al.cover_asset_id) FROM albums al ORDER BY al.id")?;
+    let albums: Vec<(i64, String, Option<Vec<u8>>)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+    let mut members = conn.prepare("SELECT a.content_hash FROM album_assets x JOIN assets a ON a.id = x.asset_id WHERE x.album_id = ?1 ORDER BY x.added_at, a.id")?;
+    let mut lines = vec![];
+    for (id, name, cover) in albums {
+        let hs: Vec<String> = members.query_map([id], |r| Ok(hex(r.get(0)?)))?.collect::<rusqlite::Result<_>>()?;
+        lines.push(serde_json::json!({ "name": name, "cover": cover.map(hex), "assets": hs }));
+    }
+    s.albums = write_lines(&d.join("albums.jsonl"), lines)?;
+
+    let mut st = conn.prepare("SELECT content_hash, taken_at_utc, utc_offset_min FROM assets WHERE taken_at_source = 'manual' ORDER BY id")?;
+    let rows = st.query_map([], |r| Ok(serde_json::json!({ "hash": hex(r.get(0)?), "takenAtUtc": r.get::<_, i64>(1)?, "utcOffsetMin": r.get::<_, i64>(2)? })))?;
+    write_lines(&d.join("dates.jsonl"), rows.collect::<rusqlite::Result<_>>()?)?;
+
+    // Named people, one line per face: where it is in the picture, never the recognition data itself.
+    let mut st = conn.prepare("SELECT p.name, a.content_hash, f.x, f.y, f.w, f.h FROM faces f JOIN people p ON p.id = f.person_id JOIN assets a ON a.id = f.asset_id WHERE p.name IS NOT NULL AND p.name <> '' ORDER BY p.id, f.id")?;
+    let rows = st.query_map([], |r| Ok(serde_json::json!({ "person": r.get::<_, String>(0)?, "hash": hex(r.get(1)?), "box": [r.get::<_, f64>(2)?, r.get::<_, f64>(3)?, r.get::<_, f64>(4)?, r.get::<_, f64>(5)?] })))?;
+    write_lines(&d.join("people.jsonl"), rows.collect::<rusqlite::Result<_>>()?)?;
+
+    let mut st = conn.prepare("SELECT content_hash, removed_at FROM removed_assets WHERE allowed = 0 AND merged_into IS NULL ORDER BY asset_id")?;
+    let rows = st.query_map([], |r| Ok(serde_json::json!({ "hash": hex(r.get(0)?), "removedAt": r.get::<_, i64>(1)? })))?;
+    write_lines(&d.join("removed.jsonl"), rows.collect::<rusqlite::Result<_>>()?)?;
     Ok(s)
 }
 

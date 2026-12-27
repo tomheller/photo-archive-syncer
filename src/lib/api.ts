@@ -68,6 +68,8 @@ export type Detail = {
 export type Summary = {
   discovered: number; skippedUnchanged: number; newAssets: number; alreadyInLibrary: number;
   thumbFailures: number; failed: number; errors: string[]; cancelled: boolean;
+  /** Left out because they were deleted permanently before. */
+  skippedRemoved?: number;
 };
 export type FaceScanSummary = { scanned: number; faces: number; people: number };
 export type HealthProblem = { id: number; path: string; problem: 'missing' | 'changed' | 'unreadable' };
@@ -173,6 +175,9 @@ export const facesDeleteAll = () => invoke<void>('faces_delete_all');
 export const setTrashed = (ids: number[], trashed: boolean) => invoke<number>('set_trashed', { ids, trashed });
 export const trashStats = (ids?: number[]) => invoke<TrashStats>('trash_stats', { ids: ids ?? null });
 export const deletePermanently = (ids: number[]) => invoke<TrashStats>('delete_permanently', { ids });
+/** Permanently deleted items that imports leave out, and the way to let them in again. */
+export const removedCount = () => invoke<number>('removed_count');
+export const removedAllow = () => invoke<number>('removed_allow');
 export const listSources = () => invoke<SourceInfo[]>('list_sources');
 export const dupOverview = (tier?: Tier, sort: 'size' | 'date' = 'size') => invoke<DupOverview>('dup_overview', { tier: tier ?? null, sort });
 export const dupGroup = (id: number) => invoke<DupGroup>('dup_group', { id });

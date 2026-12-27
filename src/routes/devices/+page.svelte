@@ -154,6 +154,7 @@
                   <div class="stat"><b>{n(s.newAssets)}</b><span class="t12 dim">new</span></div>
                   <div class="stat"><b>{n(s.alreadyInLibrary)}</b><span class="t12 dim">already in library</span></div>
                   <div class="stat"><b>{n(s.skippedUnchanged)}</b><span class="t12 dim">unchanged</span></div>
+                  {#if s.skippedRemoved}<div class="stat"><b>{n(s.skippedRemoved)}</b><span class="t12 dim">deleted before, left out</span></div>{/if}
                 </div>
                 {#if s.failed}<div class="cr warn"><Icon name="phone" /><span>{plural(s.failed, 'file')} could not be copied. Run the sync again to retry them.</span></div>{/if}
                 {#if s.whatsappDb}

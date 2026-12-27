@@ -368,11 +368,12 @@ fn members(conn: &Connection, trip: i64) -> Result<Vec<Member>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Recompute a trip's window, centre, places, cover and (optionally) name from its current members. Empty trips vanish.
+/// Recompute a trip's window, centre, places, cover and (optionally) name from its current members. Trips with no items left vanish.
 pub fn refresh_trip(conn: &Connection, id: i64, rename: bool) -> Result<()> {
     let m = members(conn, id)?;
     if m.is_empty() {
-        conn.execute("DELETE FROM trips WHERE id = ?1", [id])?;
+        // With all its items in the trash the trip only goes out of sight: restoring them brings it back.
+        conn.execute("DELETE FROM trips WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM trip_assets WHERE trip_id = ?1)", [id])?;
         return Ok(());
     }
     let gps: Vec<(f64, f64)> = m.iter().filter_map(|x| x.gps).collect();
@@ -859,6 +860,21 @@ mod tests {
         let berlin = &o.trips[0];
         conn.execute("UPDATE assets SET trashed_at = 1 WHERE id IN (SELECT asset_id FROM trip_assets WHERE trip_id = ?1)", [berlin.id]).unwrap();
         assert_eq!(list_trips(&conn).unwrap().trips.len(), 1);
+    }
+
+    #[test]
+    fn a_trip_in_the_trash_comes_back_when_restored() {
+        let conn = library();
+        let id = list_trips(&conn).unwrap().trips[0].id;
+        conn.execute("UPDATE assets SET trashed_at = 1 WHERE id IN (SELECT asset_id FROM trip_assets WHERE trip_id = ?1)", [id]).unwrap();
+        refresh_trip(&conn, id, false).unwrap();
+        assert!(list_trips(&conn).unwrap().trips.iter().all(|t| t.id != id), "out of sight");
+        conn.execute("UPDATE assets SET trashed_at = NULL", []).unwrap();
+        assert!(list_trips(&conn).unwrap().trips.iter().any(|t| t.id == id));
+        conn.execute("DELETE FROM trip_assets WHERE trip_id = ?1", [id]).unwrap();
+        refresh_trip(&conn, id, false).unwrap();
+        let left: i64 = conn.query_row("SELECT count(*) FROM trips WHERE id = ?1", [id], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0, "really empty: gone");
     }
 
     #[test]

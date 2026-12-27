@@ -33,6 +33,10 @@ pub struct Profile {
     /// Ignore files on the phone older than this (unix seconds). For a phone whose old media is already in the library.
     #[serde(default)]
     pub since: Option<i64>,
+    /// Files that could not be copied last time (phone unplugged, file busy). The next sync looks at them again even if they
+    /// are older than the last sync.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retry: Vec<String>,
 }
 
 const WA_MODERN: &str = "/sdcard/Android/media/com.whatsapp/WhatsApp/Media";
@@ -55,7 +59,7 @@ pub fn default_profile(manufacturer: &str, sd_volumes: &[String]) -> Profile {
         roots.push(root(&format!("sd-dcim:{v}"), "SD card · DCIM", &format!("/storage/{v}/DCIM"), !google));
         roots.push(root(&format!("sd-pictures:{v}"), "SD card · Pictures", &format!("/storage/{v}/Pictures"), !google));
     }
-    Profile { roots, since: None }
+    Profile { roots, ..Default::default() }
 }
 
 /// Removable volumes show up in /storage as XXXX-XXXX volume ids.
@@ -508,6 +512,21 @@ pub fn set_since(conn: &Connection, id: i64, since: Option<i64>) -> Result<()> {
     Ok(())
 }
 
+/// Remember which files still have to be copied. A finished run knows the whole list; a cancelled one only adds to it.
+fn set_retry(conn: &Connection, id: i64, run: &ingest::Summary) -> Result<()> {
+    let cfg: Option<String> = conn.query_row("SELECT config_json FROM sources WHERE id = ?1", [id], |r| r.get(0))?;
+    let mut p: Profile = cfg.and_then(|c| serde_json::from_str(&c).ok()).unwrap_or_default();
+    let mut retry = if run.cancelled { p.retry.clone() } else { vec![] };
+    retry.extend(run.failed_paths.iter().cloned());
+    retry.sort();
+    retry.dedup();
+    if retry != p.retry {
+        p.retry = retry;
+        conn.execute("UPDATE sources SET config_json = ?2 WHERE id = ?1", params![id, serde_json::to_string(&p)?])?;
+    }
+    Ok(())
+}
+
 /// Copy everything new from the phone's enabled folders into the library. Cheap when nothing changed: it lists files,
 /// skips what it has already seen, and copies only the rest.
 pub fn sync(
@@ -544,12 +563,14 @@ pub fn sync(
     let cutoff = if full { None } else { [profile.since, last.map(|t| t - SYNC_MARGIN_SECS)].into_iter().flatten().max() };
     let before = files.len();
     if let Some(c) = cutoff {
-        files.retain(|f| f.mtime >= c);
+        let retry: std::collections::HashSet<&str> = profile.retry.iter().map(String::as_str).collect();
+        files.retain(|f| f.mtime >= c || (retry.contains(f.path.as_str()) && profile.since.is_none_or(|s| f.mtime >= s)));
     }
     let skipped_older = before - files.len();
     // Newest first, so an interrupted first sync has already brought in the recent photos.
     files.sort_by(|a, b| b.mtime.cmp(&a.mtime));
     let import = ingest::import_remote(conn, library, source_id, files, &|remote, dest| dev.pull(remote, dest), cancel, progress)?;
+    set_retry(conn, source_id, &import)?;
     // The chat database goes last so it is at least as new as the media; a problem here never fails the sync.
     let whatsapp_db = if import.cancelled || !profile.roots.iter().any(|r| r.enabled && r.id.starts_with("whatsapp")) { None } else { fetch_wa_database(dev, library, source_id).ok().flatten() };
     Ok(SyncSummary { import, roots, skipped_older, cutoff, whatsapp_db })
@@ -858,5 +879,31 @@ mod tests {
         assert_eq!(l.iter().find(|d| d.serial == "P1").unwrap().state, "disconnected");
         let n = l.iter().find(|d| d.serial == "NEW").unwrap();
         assert!(!n.registered && n.state == "unauthorized");
+    }
+
+    /// A phone whose cable comes loose: every copy fails while `broken` is set.
+    struct Loose<'a>(&'a FolderPhone, bool);
+    impl DeviceConnector for Loose<'_> {
+        fn list_files(&self, root: &str) -> Result<Option<Vec<RemoteFile>>> { self.0.list_files(root) }
+        fn pull(&self, remote: &str, dest: &Path) -> Result<()> { if self.1 { bail!("device not found") } else { self.0.pull(remote, dest) } }
+    }
+
+    #[test]
+    fn files_that_failed_are_retried_even_if_they_are_old() {
+        let (base, lib) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        let p = FolderPhone { base: base.path().to_path_buf() };
+        let mut conn = db::open_in_memory().unwrap();
+        let id = phone(&conn, "Galaxy", "S1", "samsung");
+        let file = base.path().join("sdcard/DCIM/Camera/old.jpg");
+        jpeg(&file, 7);
+        // far older than the three-day margin
+        fs::File::options().write(true).open(&file).unwrap().set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000)).unwrap();
+        let go = |conn: &mut Connection, broken: bool| sync(conn, lib.path(), id, &Loose(&p, broken), false, &AtomicBool::new(false), &mut |_| {}).unwrap();
+
+        assert_eq!(go(&mut conn, true).import.failed, 1);
+        let s = go(&mut conn, false);
+        assert_eq!((s.import.new_assets, s.skipped_older), (1, 0), "the next sync picks it up");
+        let s = go(&mut conn, false);
+        assert_eq!((s.import.discovered, s.skipped_older), (0, 1), "and after that it is old news");
     }
 }

@@ -29,7 +29,7 @@
       {:else if s && j.kind === 'export'}
         <div class="dim t12" style="word-break:break-all">{n(s.files)} {s.files === 1 ? 'file' : 'files'}{#if s.missing} · {n(s.missing)} missing{/if}{#if s.path} · {s.path}{/if}</div>
       {:else if s}
-        <div class="dim t12">{n(s.newAssets)} new · {n(s.alreadyInLibrary)} already in library{#if s.skippedUnchanged} · {n(s.skippedUnchanged)} unchanged{/if}{#if s.failed} · {n(s.failed)} couldn't be read{/if}</div>
+        <div class="dim t12">{n(s.newAssets)} new · {n(s.alreadyInLibrary)} already in library{#if s.skippedUnchanged} · {n(s.skippedUnchanged)} unchanged{/if}{#if s.skippedRemoved} · {n(s.skippedRemoved)} deleted before, left out{/if}{#if s.failed} · {n(s.failed)} couldn't be read{/if}</div>
       {:else if j.error}
         <div class="dim t12">{j.error}</div>
       {/if}

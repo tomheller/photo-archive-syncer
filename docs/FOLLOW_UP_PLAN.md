@@ -32,7 +32,7 @@ The resolver (`whatsapp.rs`) reads a decrypted `msgstore.db`. Decrypting (1.1) a
 - Concurrent syncs of two phones. The runner does one job at a time, so the second phone waits.
 - Real-device ADB checks: authorization prompts, USB drop mid-copy, resuming a partial pull, very large videos.
 - MTP fallback for phones without USB debugging (plan M8).
-- Permanently deleted files re-importing on the next sync. Needs a "seen and removed" ledger so deletion sticks.
+- ~~Permanently deleted files re-importing on the next sync.~~ Done: `removed_assets` / `removed_files` (migration 0020) remember them; Settings → Library → "Allow again" lifts it. Items deleted before that migration are not remembered.
 
 ## 3. Google Takeout (M6b)
 
@@ -67,11 +67,10 @@ The resolver (`whatsapp.rs`) reads a decrypted `msgstore.db`. Decrypting (1.1) a
 - **Restoring.** Snapshots and the sidecar export are written, but nothing reads them back. Needed: "Restore from backup" and "Rebuild from files" (rescan `originals/`, then re-apply favorites/trips/chats by content hash from `sidecar/`). Until then a restore is copying a snapshot over `library.db` by hand.
 - Fresh-machine install test of the `.deb` (not installed anywhere yet), AppImage, signing and auto-update.
 - Bundling ffmpeg and adb inside the package (today they must be installed; the package only recommends them, and Settings shows what's missing).
-- Moving an existing library to a new folder (Settings → Change only affects new imports).
+- Moving an existing library to a new folder from inside the app. Today: move the folder by hand, then choose it in Settings (a folder without the originals is refused, since every path is relative to it).
 - A guided first-run wizard (today: three cards, no step-by-step).
 - MTP fallback for phones without USB debugging.
 - Command palette; showing the Settings tool-status hints inside the places that need them (for example the Match-from-backup dialog when `op` is missing).
-- Permanently deleted files re-importing on the next sync (needs a "removed" ledger).
 
 ## 6b. Shutdown and cancel (found by a cancelled `tauri dev` import)
 

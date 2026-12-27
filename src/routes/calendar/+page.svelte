@@ -37,12 +37,15 @@
   const years = $derived([thisYear + 1, thisYear, thisYear - 1, thisYear - 2]);
   const canExport = $derived(inTauri && !isWeb);
 
+  let seq = 0;
   async function load() {
+    const mine = ++seq; // switching the year again while this one loads: only the last answer counts
     busy = true;
     try {
       const [plan, p] = await Promise.all([calendarCandidates(source, target, perSlot, orientation), calendarPicks(target)]);
+      if (mine !== seq) return;
       slots = plan.slots; aesthetics = plan.aesthetics; picks = p;
-    } catch (e) { toasts.show(String(e)); }
+    } catch (e) { if (mine !== seq) return; toasts.show(String(e)); }
     busy = false; loaded = true;
   }
   onMount(() => void load());

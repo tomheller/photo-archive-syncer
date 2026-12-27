@@ -50,11 +50,14 @@ class Devices {
     const id = this.queue.shift();
     if (id === undefined) return;
     // The import chains a duplicate check; the next phone starts once that has let go of the single job slot.
+    // That can take a while (face and tag scans follow the import), so keep trying for an hour. A failed start empties the
+    // queue, so the phones after this one are put back for the next try.
+    const rest = this.queue;
     const attempt = async (left: number) => {
       await this.sync(id);
-      if (this.error?.includes('already running') && left > 0) { this.error = null; setTimeout(() => void attempt(left - 1), 1500); }
+      if (this.error?.includes('already running') && left > 0) { this.error = null; this.queue = rest; setTimeout(() => void attempt(left - 1), 1500); }
     };
-    void attempt(40);
+    void attempt(2400);
   }
 
   /** Sync one phone, or several one after another (only one copy job runs at a time). */

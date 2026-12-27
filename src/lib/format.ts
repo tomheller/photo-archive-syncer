@@ -32,7 +32,8 @@ export function fmtBytes(b: number): string {
 
 export function fmtDuration(ms: number | null): string {
   const s = Math.round((ms ?? 0) / 1000);
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  const two = (v: number) => String(v).padStart(2, '0'), h = Math.floor(s / 3600);
+  return h ? `${h}:${two(Math.floor((s % 3600) / 60))}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
 }
 
 /** Local capture time: UTC + the offset recorded at capture, so it reads as the photographer saw it. */

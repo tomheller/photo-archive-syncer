@@ -119,6 +119,7 @@ fn start(app: &AppHandle, port: u16) -> Result<(), String> {
         .route("/thumb/{size}/{id}", get(thumb))
         .route("/export", post(export))
         .fallback(static_file)
+        .layer(axum::middleware::from_fn(guard))
         .with_state(ctx);
     let (stop, stopped) = oneshot::channel();
     tauri::async_runtime::spawn(async move {
@@ -163,6 +164,34 @@ pub fn web_set(enabled: bool, port: Option<u16>, app: AppHandle, state: TState<A
     Ok(status(&app))
 }
 
+/// There is no login, so a request must come from a page this server sent, or from no page at all. Otherwise any website open
+/// in a browser on this network could delete photos through it. `Host` is checked too: a hostile site can point its own name
+/// at this computer (DNS rebinding), and then looks like the same origin.
+fn from_here(host: Option<&str>, origin: Option<&str>) -> bool {
+    let Some(host) = host.map(str::to_ascii_lowercase) else { return false };
+    let name = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => host.split(':').next().unwrap_or(""),
+    };
+    // An address, a bare computer name, or a name under an ending that only exists on local networks.
+    let local = name.parse::<IpAddr>().is_ok()
+        || (!name.is_empty() && !name.contains('.'))
+        || [".localhost", ".local", ".lan", ".home", ".internal", ".home.arpa", ".fritz.box"].iter().any(|s| name.ends_with(s));
+    local && origin.is_none_or(|o| o.to_ascii_lowercase().strip_prefix("http://") == Some(host.as_str()))
+}
+
+async fn guard(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let ok = {
+        let get = |h: header::HeaderName| req.headers().get(h).map(|v| v.to_str().unwrap_or("?"));
+        from_here(get(header::HOST), get(header::ORIGIN))
+    };
+    if ok {
+        next.run(req).await
+    } else {
+        (StatusCode::FORBIDDEN, "Open the library at the address shown in Settings, under Web access.").into_response()
+    }
+}
+
 async fn invoke(State(ctx): State<Ctx>, Path(name): Path<String>, body: axum::body::Bytes) -> Response {
     // No body at all means no arguments.
     let args = if body.is_empty() { serde_json::json!({}) } else { match serde_json::from_slice(&body) { Ok(v) => v, Err(e) => return (StatusCode::BAD_REQUEST, format!("bad arguments: {e}")).into_response() } };
@@ -199,14 +228,17 @@ async fn export(State(ctx): State<Ctx>, body: axum::body::Bytes) -> Response {
     let name = crate::export::zip_name(req.name.as_deref().unwrap_or("Photos"));
     let built = tauri::async_runtime::spawn_blocking(move || -> Result<std::path::PathBuf, String> {
         let state = app.state::<AppState>();
-        let ids = crate::export::resolve_ids(&state.reader.lock().unwrap(), req.ids, req.filter.as_ref()).map_err(|e| e.to_string())?;
+        // Its own connection: a large zip takes minutes, and the shared one would block the whole app for that long.
+        let conn = db::open_reader(&state.db_path).map_err(|e| e.to_string())?;
+        let ids = crate::export::resolve_ids(&conn, req.ids, req.filter.as_ref()).map_err(|e| e.to_string())?;
         if ids.is_empty() { return Err("Nothing to export.".into()); }
         let library = state.library.lock().unwrap().clone();
         let tmp = std::env::temp_dir().join(format!("pas-export-{}-{}.zip", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
         let file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        let reader = state.reader.lock().unwrap();
-        crate::export::write_zip(&reader, &library, &ids, std::io::BufWriter::new(file), &std::sync::atomic::AtomicBool::new(false), &mut |_, _| {}).map_err(|e| format!("{e:#}"))?;
-        Ok(tmp)
+        match crate::export::write_zip(&conn, &library, &ids, std::io::BufWriter::new(file), &std::sync::atomic::AtomicBool::new(false), &mut |_, _| {}) {
+            Ok(_) => Ok(tmp),
+            Err(e) => { let _ = std::fs::remove_file(&tmp); Err(format!("{e:#}")) } // e.g. the disk is full
+        }
     }).await;
     let tmp = match built { Ok(Ok(p)) => p, Ok(Err(e)) => return (StatusCode::BAD_REQUEST, e).into_response(), Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
     let Ok(file) = tokio::fs::File::open(&tmp).await else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
@@ -229,6 +261,12 @@ fn into_axum(r: tauri::http::Response<Vec<u8>>) -> Response {
 
 async fn media(State(ctx): State<Ctx>, Path(id): Path<String>, headers: HeaderMap) -> Response {
     let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).map(String::from);
+    if range.is_none() {
+        let found = tauri::async_runtime::spawn_blocking(move || commands::media_file(&ctx.app, &id)).await.ok().flatten();
+        let Some((file, len, mime)) = found else { return StatusCode::NOT_FOUND.into_response() };
+        return Response::builder().header(header::CONTENT_TYPE, mime).header(header::CONTENT_LENGTH, len).header(header::ACCEPT_RANGES, "bytes")
+            .body(Body::from_stream(tokio_util::io::ReaderStream::new(tokio::fs::File::from_std(file)))).unwrap();
+    }
     let r = tauri::async_runtime::spawn_blocking(move || commands::media_response(&ctx.app, &id, range.as_deref())).await;
     r.map(into_axum).unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
@@ -266,4 +304,24 @@ async fn static_file(uri: Uri) -> Response {
 
 fn not_built() -> Response {
     (StatusCode::SERVICE_UNAVAILABLE, "The web version has not been built into this copy of the app (run `npm run build` first).").into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::from_here;
+
+    #[test]
+    fn only_pages_from_this_server_may_call_it() {
+        // the app's own page, by address or by name, and tools that send no Origin
+        assert!(from_here(Some("192.168.1.5:8787"), Some("http://192.168.1.5:8787")));
+        assert!(from_here(Some("tower.local:8787"), Some("http://Tower.local:8787")));
+        assert!(from_here(Some("tower:8787"), None) && from_here(Some("[::1]:8787"), Some("http://[::1]:8787")));
+        // another website, a sandboxed page, another port on this computer
+        assert!(!from_here(Some("192.168.1.5:8787"), Some("https://evil.example")));
+        assert!(!from_here(Some("192.168.1.5:8787"), Some("null")));
+        assert!(!from_here(Some("192.168.1.5:8787"), Some("http://192.168.1.5:3000")));
+        // DNS rebinding: a public name that points here
+        assert!(!from_here(Some("evil.example:8787"), Some("http://evil.example:8787")));
+        assert!(!from_here(None, None));
+    }
 }

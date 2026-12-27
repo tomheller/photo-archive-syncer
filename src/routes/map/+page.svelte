@@ -58,15 +58,16 @@
     return () => ro.disconnect();
   });
 
+  let panned = false; // the click that ends a drag must not open the place under the pointer
   let drag: { x: number; y: number; cx: number; cy: number; moved: boolean } | null = null;
-  const down = (e: PointerEvent) => { drag = { x: e.clientX, y: e.clientY, cx, cy, moved: false }; };
+  const down = (e: PointerEvent) => { panned = false; drag = { x: e.clientX, y: e.clientY, cx, cy, moved: false }; };
   const move = (e: PointerEvent) => {
     if (!drag) return;
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
     cx = drag.cx - dx * dpp; cy = drag.cy + dy * dpp;
   };
-  const up = () => { if (drag?.moved) schedule(); drag = null; };
+  const up = () => { if (drag?.moved) { panned = true; schedule(); } drag = null; };
   function wheel(e: WheelEvent) {
     e.preventDefault();
     const k = Math.exp(e.deltaY * 0.0015);
@@ -78,7 +79,7 @@
     schedule();
   }
   function open(c: Cluster) {
-    if (drag?.moved) return;
+    if (panned) return;
     void goto(`/map/photos?b=${c.bbox.join(',')}&name=${encodeURIComponent(c.place ?? '')}`);
   }
   function zoomBy(f: number) { dpp = Math.min(1, Math.max(0.0005, dpp * f)); schedule(); }

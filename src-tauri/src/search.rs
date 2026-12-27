@@ -224,12 +224,13 @@ pub fn interpret(conn: &Connection, query: &str) -> Result<Interpretation> {
             let _ = label;
         }
         if let Some(tag) = crate::tagging::tag_for_word(&words[i]) {
+            // The same tag twice narrows nothing; it must not fall through to a file name search either.
             if !f.tags.iter().any(|t| t == tag) {
                 f.tags.push(tag.to_string());
                 chips.push(Chip { kind: "tag", label: tag[..1].to_uppercase() + &tag[1..] });
-                i += 1;
-                continue 'next;
             }
+            i += 1;
+            continue 'next;
         }
         f.text.push(words[i].clone());
         chips.push(Chip { kind: "text", label: words[i].clone() });

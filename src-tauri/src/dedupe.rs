@@ -570,6 +570,40 @@ struct Undo {
     /// (occurrence id, asset id it belonged to before the merge)
     moved: Vec<(i64, i64)>,
     trashed: Vec<i64>,
+    /// Albums the kept copy was added to.
+    #[serde(default)]
+    albums: Vec<i64>,
+    /// (album, cover it had before)
+    #[serde(default)]
+    album_covers: Vec<(i64, i64)>,
+    /// The trip the kept copy joined.
+    #[serde(default)]
+    trip: Option<i64>,
+    /// (trip, cover it had before)
+    #[serde(default)]
+    trip_covers: Vec<(i64, i64)>,
+    /// (calendar setting, slot, photo it held before)
+    #[serde(default)]
+    picks: Vec<(String, u32, i64)>,
+}
+
+/// The copy that stands for `id` now: itself, or what it was merged into (which may have been merged again since).
+pub fn kept_copy(conn: &Connection, id: i64) -> Result<i64> {
+    let mut cur = id;
+    for _ in 0..32 {
+        let next: Option<i64> = conn
+            .query_row(
+                "SELECT g.primary_id FROM dup_members m JOIN dup_groups g ON g.id = m.group_id JOIN assets a ON a.id = m.asset_id
+                 WHERE m.asset_id = ?1 AND a.trashed_at IS NOT NULL AND g.status = 'merged' AND g.primary_id <> ?1
+                   AND EXISTS (SELECT 1 FROM assets p WHERE p.id = g.primary_id)
+                 ORDER BY g.resolved_at DESC, g.id DESC LIMIT 1",
+                [cur],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match next { Some(n) if n != id => cur = n, _ => break }
+    }
+    Ok(cur)
 }
 
 fn date_rank(source: &str) -> i32 {
@@ -659,7 +693,35 @@ pub fn merge_group(conn: &mut Connection, group_id: i64, primary_id: i64) -> Res
         }
         tx.execute("UPDATE assets SET trashed_at = ?1 WHERE id = ?2", params![ingest_now(), o])?;
     }
-    let undo = Undo { primary_id, before, moved, trashed: others.clone() };
+    // Albums, the trip and calendar picks follow the kept copy. The other copies keep their own entries while they are in the
+    // trash, so undoing only has to take back what is added here.
+    let mut undo = Undo { primary_id, before, moved, trashed: others.clone(), albums: vec![], album_covers: vec![], trip: None, trip_covers: vec![], picks: vec![] };
+    for &o in &others {
+        let ids = |sql: &str| -> Result<Vec<i64>> { Ok(tx.prepare(sql)?.query_map([o], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?) };
+        for album in ids("SELECT album_id FROM album_assets WHERE asset_id = ?1")? {
+            if tx.execute("INSERT OR IGNORE INTO album_assets (album_id, asset_id, added_at) SELECT album_id, ?3, added_at FROM album_assets WHERE album_id = ?1 AND asset_id = ?2", params![album, o, primary_id])? > 0 {
+                undo.albums.push(album);
+            }
+        }
+        for album in ids("SELECT id FROM albums WHERE cover_asset_id = ?1")? {
+            tx.execute("UPDATE albums SET cover_asset_id = ?2 WHERE id = ?1", params![album, primary_id])?;
+            undo.album_covers.push((album, o));
+        }
+        // An item is in one trip at most, and one the user took out of trips stays out.
+        for trip in ids("SELECT trip_id FROM trip_assets WHERE asset_id = ?1")? {
+            let n = tx.execute(
+                "INSERT OR IGNORE INTO trip_assets (trip_id, asset_id, inferred) SELECT trip_id, ?2, inferred FROM trip_assets
+                 WHERE asset_id = ?1 AND NOT EXISTS (SELECT 1 FROM trip_excluded WHERE asset_id = ?2)",
+                params![o, primary_id],
+            )?;
+            if n > 0 { undo.trip = Some(trip); }
+        }
+        for trip in ids("SELECT id FROM trips WHERE cover_id = ?1")? {
+            tx.execute("UPDATE trips SET cover_id = ?2 WHERE id = ?1", params![trip, primary_id])?;
+            undo.trip_covers.push((trip, o));
+        }
+        undo.picks.extend(crate::calendar::replace_pick(&tx, o, primary_id)?);
+    }
     tx.execute("UPDATE dup_members SET is_primary = (asset_id = ?2) WHERE group_id = ?1", params![group_id, primary_id])?;
     tx.execute(
         "UPDATE dup_groups SET status = 'merged', primary_id = ?2, resolved_at = ?3, undo_json = ?4 WHERE id = ?1",
@@ -693,6 +755,22 @@ pub fn undo_merge(conn: &mut Connection, group_id: i64) -> Result<()> {
     }
     for id in &undo.trashed {
         tx.execute("UPDATE assets SET trashed_at = NULL WHERE id = ?1", [id])?;
+    }
+    let p = undo.primary_id;
+    for album in &undo.albums {
+        tx.execute("DELETE FROM album_assets WHERE album_id = ?1 AND asset_id = ?2", params![album, p])?;
+    }
+    for (album, cover) in &undo.album_covers {
+        tx.execute("UPDATE albums SET cover_asset_id = ?2 WHERE id = ?1 AND cover_asset_id = ?3", params![album, cover, p])?;
+    }
+    if let Some(trip) = undo.trip {
+        tx.execute("DELETE FROM trip_assets WHERE trip_id = ?1 AND asset_id = ?2", params![trip, p])?;
+    }
+    for (trip, cover) in &undo.trip_covers {
+        tx.execute("UPDATE trips SET cover_id = ?2 WHERE id = ?1 AND cover_id = ?3", params![trip, cover, p])?;
+    }
+    for (key, slot, old) in &undo.picks {
+        crate::calendar::restore_pick(&tx, key, *slot, p, *old)?;
     }
     tx.execute("UPDATE dup_groups SET status = 'open', resolved_at = NULL, undo_json = NULL WHERE id = ?1", [group_id])?;
     tx.commit()?;
@@ -978,5 +1056,29 @@ mod tests {
         merge_group(&mut conn, g.id, primary.asset_id).unwrap();
         let s3 = scan(&mut conn, lib.path(), "normal", &AtomicBool::new(false), &mut |_, _| {}).unwrap();
         assert_eq!(s3.groups, 0);
+    }
+
+    #[test]
+    fn merge_carries_albums_trip_and_calendar_picks_and_gives_them_back() {
+        let mut conn = merge_fixture();
+        conn.execute("INSERT INTO albums (id, name, cover_asset_id, created_at) VALUES (1,'Best',2,0),(2,'Both',NULL,0)", []).unwrap();
+        conn.execute("INSERT INTO album_assets (album_id, asset_id, added_at) VALUES (1,2,5),(2,1,5),(2,2,5)", []).unwrap();
+        conn.execute("INSERT INTO trips (id, name, start_utc, end_utc, created_at, cover_id) VALUES (1,'London',1,2,0,2)", []).unwrap();
+        conn.execute("INSERT INTO trip_assets (trip_id, asset_id) VALUES (1,2)", []).unwrap();
+        db::set_setting(&conn, "calendar.2027", r#"{"3":2,"4":9}"#).unwrap();
+        let state = |c: &Connection| -> (Vec<(i64, i64)>, i64, Vec<i64>, i64, String) {
+            (
+                c.prepare("SELECT album_id, asset_id FROM album_assets ORDER BY 1, 2").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.unwrap()).collect(),
+                c.query_row("SELECT cover_asset_id FROM albums WHERE id = 1", [], |r| r.get(0)).unwrap(),
+                c.prepare("SELECT asset_id FROM trip_assets ORDER BY 1").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect(),
+                c.query_row("SELECT cover_id FROM trips WHERE id = 1", [], |r| r.get(0)).unwrap(),
+                db::get_setting(c, "calendar.2027").unwrap().unwrap(),
+            )
+        };
+        let before = state(&conn);
+        merge_group(&mut conn, 1, 1).unwrap();
+        assert_eq!(state(&conn), (vec![(1, 1), (1, 2), (2, 1), (2, 2)], 1, vec![1, 2], 1, r#"{"3":1,"4":9}"#.to_string()));
+        undo_merge(&mut conn, 1).unwrap();
+        assert_eq!(state(&conn), before, "undo leaves no trace, and keeps what the copy had in common");
     }
 }

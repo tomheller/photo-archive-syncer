@@ -8,7 +8,7 @@
   import { people } from '#lib/people.svelte';
   import type { FaceStats } from '#lib/api';
   import { fmtBytes } from '#lib/format';
-  import { tagsStatus, tagsSetAuto, tagsInstall, tagsScan, type TagsStatus, healthCheck, healthReport, type HealthReport, inTauri, isWeb, webStatus, webSet, type WebStatus, settingsOverview, backupNow, setLibrary, pickFolder, type SettingsOverview } from '#lib/api';
+  import { tagsStatus, tagsSetAuto, tagsInstall, tagsScan, type TagsStatus, healthCheck, healthReport, type HealthReport, inTauri, isWeb, webStatus, webSet, type WebStatus, settingsOverview, backupNow, setLibrary, pickFolder, removedCount, removedAllow, type SettingsOverview } from '#lib/api';
   import { mockSettings, mockBackup } from '#lib/mock/settings';
 
   let o = $state<SettingsOverview | null>(null);
@@ -39,7 +39,7 @@
   const ranHealth = $derived(jobs.current?.kind === 'health_check' && jobs.current.state === 'done');
   $effect(() => { if (ranHealth) void loadHealth(); });
   const problems = $derived(health ? health.missing + health.changed + health.unreadable : 0);
-  onMount(() => { void loadTags(); void loadHealth(); void load(); void loadFaces(); void loadWeb(); });
+  onMount(() => { void loadTags(); void loadHealth(); void loadRemoved(); void load(); void loadFaces(); void loadWeb(); });
   async function opt(key: 'auto' | 'paused') {
     if (!fs) return;
     const v = !fs[key];
@@ -59,10 +59,16 @@
     catch (e) { toasts.show(String(e instanceof Error ? e.message : e)); }
     busy = false;
   }
+  let removed = $state(0);
+  const loadRemoved = async () => { if (inTauri) removed = await removedCount(); };
+  async function allowRemoved() {
+    try { const c = await removedAllow(); toasts.show(`${c.toLocaleString('en')} deleted ${c === 1 ? 'item' : 'items'} can be imported again.`); await loadRemoved(); }
+    catch (e) { toasts.show(String(e instanceof Error ? e.message : e)); }
+  }
   async function changeLibrary() {
     const p = await pickFolder();
     if (!p) return;
-    try { await setLibrary(p); toasts.show('New imports go to the new folder. Existing files are not moved.'); await load(); }
+    try { await setLibrary(p); toasts.show('The library is now in the new folder.'); await load(); }
     catch (e) { toasts.show(String(e instanceof Error ? e.message : e)); }
   }
 </script>
@@ -78,7 +84,8 @@
           <div class="row"><span class="dim">Location</span><span class="val">{o.libraryPath}</span>{#if inTauri}<button class="btn sm" onclick={changeLibrary}>Change…</button>{/if}</div>
           <div class="row"><span class="dim">Items</span><span class="val">{o.items.toLocaleString('en')}</span></div>
           <div class="row"><span class="dim">Database</span><span class="val">{o.dataDir} · {fmtBytes(o.dbBytes)}</span></div>
-          <p class="faint t12">Originals are copied into <code>originals/YYYY/MM</code> inside the library. Changing the location only affects new imports; nothing is moved or deleted.</p>
+          {#if removed}<div class="row"><span class="dim">{removed.toLocaleString('en')} permanently deleted {removed === 1 ? 'item is' : 'items are'} left out when a phone or folder still has {removed === 1 ? 'it' : 'them'}.</span><button class="btn sm" onclick={allowRemoved}>Allow again</button></div>{/if}
+          <p class="faint t12">Originals are copied into <code>originals/YYYY/MM</code> inside the library. To move the library, close the app, move the whole folder, then choose its new place here. The app never moves it for you.</p>
         </div>
       </section>
 

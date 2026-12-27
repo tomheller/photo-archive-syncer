@@ -48,7 +48,7 @@ pub fn overview(conn: &Connection) -> Result<ChatsOverview> {
         "SELECT c.id, coalesce(c.alias, c.display_name), c.alias, c.is_group, count(DISTINCT a.id), max(a.taken_at_utc),
                 (SELECT a2.id FROM occurrences o2 JOIN assets a2 ON a2.id = o2.asset_id
                   WHERE o2.chat_id = c.id AND a2.trashed_at IS NULL AND a2.kind = 'photo' ORDER BY a2.taken_at_utc DESC LIMIT 1),
-                (SELECT group_concat(DISTINCT s.name) FROM occurrences o3 JOIN sources s ON s.id = o3.source_id WHERE o3.chat_id = c.id), c.hidden
+                (SELECT group_concat(DISTINCT replace(s.name, ',', char(31))) FROM occurrences o3 JOIN sources s ON s.id = o3.source_id WHERE o3.chat_id = c.id), c.hidden
          FROM chats c
          LEFT JOIN occurrences o ON o.chat_id = c.id
          LEFT JOIN assets a ON a.id = o.asset_id AND a.trashed_at IS NULL
@@ -60,7 +60,7 @@ pub fn overview(conn: &Connection) -> Result<ChatsOverview> {
             let phones: Option<String> = r.get(7)?;
             Ok(ChatCard {
                 id: r.get(0)?, name: r.get(1)?, alias: r.get(2)?, is_group: r.get::<_, i64>(3)? != 0, items: r.get(4)?, latest_utc: r.get(5)?, cover_id: r.get(6)?, hidden: r.get::<_, i64>(8)? != 0,
-                phones: phones.map(|p| p.split(',').map(String::from).collect()).unwrap_or_default(),
+                phones: phones.map(|p| p.split(',').map(|n| n.replace('\u{1f}', ",")).collect()).unwrap_or_default(),
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -91,7 +91,8 @@ pub fn set_hidden(conn: &Connection, id: i64, hidden: bool) -> Result<()> {
 }
 
 fn in_list(ids: &[i64]) -> (String, Vec<Value>) {
-    (vec!["?"; ids.len()].join(","), ids.iter().map(|i| Value::Integer(*i)).collect())
+    // Written out rather than bound: SQLite limits the number of parameters, and a selection can be larger than that.
+    (ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(","), vec![])
 }
 
 fn exists(conn: &Connection, id: i64) -> Result<()> {
@@ -157,6 +158,8 @@ pub fn merge(conn: &mut Connection, ids: &[i64]) -> Result<i64> {
         tx.execute("UPDATE occurrences SET chat_id = ?1 WHERE chat_id = ?2", params![target, c])?;
         tx.execute("INSERT OR REPLACE INTO chat_jid_alias (jid, chat_id) SELECT jid, ?1 FROM chats WHERE id = ?2 AND jid IS NOT NULL", params![target, c])?;
         tx.execute("UPDATE chat_jid_alias SET chat_id = ?1 WHERE chat_id = ?2", params![target, c])?;
+        // Merging must not quietly bring a hidden chat's items back into the library.
+        tx.execute("UPDATE chats SET hidden = 1 WHERE id = ?1 AND (SELECT hidden FROM chats WHERE id = ?2) = 1", params![target, c])?;
         tx.execute("DELETE FROM chats WHERE id = ?1", [c])?;
     }
     tx.commit()?;

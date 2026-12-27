@@ -64,7 +64,7 @@
       const r = await dups.merge(gid, keepId);
       toasts.show(`Merged ${plural(r.copiesTrashed + 1, 'copy', 'copies')} into 1. Chat tags, favorites and locations kept.`, {
         actionLabel: 'Undo',
-        action: () => void dups.undo([gid]).then(() => goto(`/duplicates/${gid}`))
+        action: () => void dups.undo([gid]).then(() => goto(`/duplicates/${gid}`), (e) => toasts.show(String(e instanceof Error ? e.message : e)))
       });
       await toNext(next);
     } catch (e) {
@@ -81,6 +81,8 @@
       await dups.dismiss(gid);
       toasts.show('Kept all copies. These won\'t be suggested again.');
       await toNext(next);
+    } catch (e) {
+      toasts.show(String(e instanceof Error ? e.message : e));
     } finally {
       busy = false;
     }

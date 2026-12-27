@@ -5,7 +5,7 @@
 //! docs/FOLLOW_UP_PLAN.md. Until then the database can be decrypted with the open-source `wa-crypt-tools` and picked by hand.
 
 use anyhow::{bail, Context, Result};
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::Path;
@@ -77,21 +77,58 @@ pub fn parse_contacts(output: &str) -> HashMap<String, String> {
     out
 }
 
+fn unquote_printable(s: &str) -> String {
+    let b = s.as_bytes();
+    let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
+    while i < b.len() {
+        let hex = (b[i] == b'=').then(|| b.get(i + 1..i + 3)).flatten().and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+        match hex {
+            Some(c) => { out.push(c); i += 3; }
+            None => { out.push(b[i]); i += 1; }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// vCard text escapes: `\,` `\;` `\\` stand for the character itself, `\n` for a line break.
+fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        match c {
+            '\\' => match it.next() { Some('n' | 'N') => out.push(' '), Some(x) => out.push(x), None => {} },
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Contacts from a `.vcf` export. The name is FN, else the structured name, else the organisation.
 pub fn parse_vcf(text: &str) -> HashMap<String, String> {
     let mut out = HashMap::new();
     let (mut fn_, mut n, mut org, mut tels): (String, String, String, Vec<String>) = Default::default();
     // Lines can be folded: a line starting with a space continues the previous one.
     let unfolded = text.replace("\r\n", "\n").replace("\n ", "");
-    for line in unfolded.lines() {
-        let (key, val) = match line.split_once(':') { Some(x) => x, None => continue };
-        let name = key.split(';').next().unwrap_or("").to_ascii_uppercase();
+    let mut lines = unfolded.lines();
+    while let Some(line) = lines.next() {
+        let (key, raw) = match line.split_once(':') { Some(x) => x, None => continue };
+        // "item1.TEL" (Google and Apple exports) is a TEL that belongs to a group.
+        let name = key.split(';').next().unwrap_or("").rsplit('.').next().unwrap_or("").to_ascii_uppercase();
+        let mut val = raw.to_string();
+        if key.to_ascii_uppercase().contains("QUOTED-PRINTABLE") {
+            // vCard 2.1 from Android phones: "=C3=BC" is ü, and a line ending in "=" goes on in the next one.
+            while val.ends_with('=') {
+                val.pop();
+                match lines.next() { Some(l) => val.push_str(l), None => break }
+            }
+            val = unquote_printable(&val);
+        }
         match name.as_str() {
             "BEGIN" => { fn_.clear(); n.clear(); org.clear(); tels.clear(); }
-            "FN" => fn_ = val.trim().to_string(),
-            "N" => n = val.split(';').map(str::trim).filter(|p| !p.is_empty()).rev().collect::<Vec<_>>().join(" "),
-            "ORG" => org = val.split(';').next().unwrap_or("").trim().to_string(),
-            "TEL" => tels.push(val.to_string()),
+            "FN" => fn_ = unescape(val.trim()),
+            "N" => n = val.split(';').map(|p| unescape(p.trim())).filter(|p| !p.is_empty()).rev().collect::<Vec<_>>().join(" "),
+            "ORG" => org = unescape(val.split(';').next().unwrap_or("").trim()),
+            "TEL" => tels.push(val.clone()),
             "END" => {
                 let label = [&fn_, &n, &org].into_iter().find(|s| !s.is_empty()).cloned();
                 if let Some(label) = label {
@@ -172,10 +209,14 @@ fn read_messages(db: &Path) -> Result<(Vec<Row>, Option<&'static str>, Vec<Strin
 /// A name the user set themselves (the alias) is never touched.
 pub fn chat_for(conn: &Connection, raw_jid: &str, subject: Option<&str>, contacts: &HashMap<String, String>, created: &mut usize) -> Result<Option<i64>> {
     let Some(k) = jid_key(raw_jid) else { return Ok(None) };
-    let existing: Option<(i64, String)> = conn
-        .query_row("SELECT id, display_name FROM chats WHERE jid = ?1", [&k.key], |r| Ok((r.get(0)?, r.get(1)?)))
-        .ok()
-        .or_else(|| conn.query_row("SELECT c.id, c.display_name FROM chat_jid_alias a JOIN chats c ON c.id = a.chat_id WHERE a.jid = ?1", [&k.key], |r| Ok((r.get(0)?, r.get(1)?))).ok());
+    let existing: Option<(i64, String)> = conn.query_row("SELECT id, display_name FROM chats WHERE jid = ?1", [&k.key], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    if existing.is_none() {
+        // A chat that was merged into another one: use that one, but it keeps its own name.
+        let merged: Option<i64> = conn.query_row("SELECT chat_id FROM chat_jid_alias WHERE jid = ?1", [&k.key], |r| r.get(0)).optional()?;
+        if merged.is_some() {
+            return Ok(merged);
+        }
+    }
     let wanted = if k.is_group {
         subject.filter(|s| !s.trim().is_empty()).map(|s| s.trim().to_string())
     } else {
@@ -260,10 +301,13 @@ pub fn resolve_from_db(conn: &mut Connection, source_id: Option<i64>, msgstore: 
         }
     }
     // Names can improve without any new file: refresh every chat this database mentions.
+    // Only chats the library already has: one with no files here (or that the user deleted) is not created for its name alone.
+    let have: std::collections::HashSet<String> = tx.prepare("SELECT jid FROM chats WHERE jid IS NOT NULL")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    let mut done = std::collections::HashSet::new();
     for r in &rows {
-        let mut n = 0;
-        let _ = chat_for(&tx, &r.jid, r.subject.as_deref(), contacts, &mut n).ok().flatten();
-        sum.chats_created += n;
+        if jid_key(&r.jid).is_some_and(|k| have.contains(&k.key) && done.insert(k.key)) {
+            let _ = chat_for(&tx, &r.jid, r.subject.as_deref(), contacts, &mut 0)?;
+        }
     }
     sum.still_unsorted = tx.query_row("SELECT count(*) FROM occurrences WHERE wa = 1 AND chat_id IS NULL AND (?1 IS NULL OR source_id = ?1)", [source_id], |r| r.get::<_, i64>(0))? as usize;
     // Kept so a backup layout we do not know yet can be diagnosed afterwards without the key.
@@ -409,5 +453,25 @@ mod tests {
         println!("library: originals {} files, {:.2} GB; thumbs {:.2} GB; leftover staging files: {}", n_orig, size(&lib.path().join("originals")) as f64 / 1e9, size(&lib.path().join("thumbs")) as f64 / 1e9,
             std::fs::read_dir(lib.path().join(".staging")).map(|d| d.count()).unwrap_or(0));
         assert_eq!(n_orig as i64, count(&conn, "SELECT count(*) FROM assets"), "every asset has exactly one file in originals");
+    }
+
+    #[test]
+    fn vcf_from_google_apple_and_old_android() {
+        let c = parse_vcf("BEGIN:VCARD\r\nFN:Meier\\, Anna\r\nitem1.TEL;TYPE=CELL:+41 79 111 11 11\r\nitem1.X-ABLabel:Mobil\r\nEND:VCARD\r\n\
+            BEGIN:VCARD\r\nVERSION:2.1\r\nFN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:J=C3=BCrgen=20=\r\nM=C3=BCller\r\nTEL;CELL:0041792222222\r\nEND:VCARD\r\n");
+        assert_eq!(c.get("41791111111").map(String::as_str), Some("Meier, Anna"));
+        assert_eq!(c.get("41792222222").map(String::as_str), Some("Jürgen Müller"));
+    }
+
+    #[test]
+    fn a_merged_chat_keeps_its_name() {
+        let mut conn = crate::db::open_in_memory().unwrap();
+        let contacts = HashMap::from([("41791111111".to_string(), "Maya".to_string()), ("41792222222".to_string(), "Maya (work)".to_string())]);
+        let mut n = 0;
+        let a = chat_for(&conn, "41791111111@s.whatsapp.net", None, &contacts, &mut n).unwrap().unwrap();
+        let b = chat_for(&conn, "41792222222@s.whatsapp.net", None, &contacts, &mut n).unwrap().unwrap();
+        crate::chats::merge(&mut conn, &[a, b]).unwrap();
+        assert_eq!(chat_for(&conn, "41792222222@s.whatsapp.net", None, &contacts, &mut n).unwrap(), Some(a));
+        assert_eq!((conn.query_row("SELECT display_name FROM chats", [], |r| r.get::<_, String>(0)).unwrap().as_str(), n), ("Maya", 2));
     }
 }

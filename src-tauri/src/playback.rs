@@ -15,6 +15,12 @@ pub fn ensure(library: &Path, hash_hex: &str, src: &Path) -> Result<PathBuf> {
     if out.exists() {
         return Ok(out);
     }
+    // One conversion at a time: two viewers asking for the same clip must not write the same file, and ffmpeg uses every core anyway.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    if out.exists() {
+        return Ok(out); // the one before us made it
+    }
     std::fs::create_dir_all(out.parent().unwrap())?;
     let tmp = out.with_extension("part.mp4");
     let status = Command::new("ffmpeg")

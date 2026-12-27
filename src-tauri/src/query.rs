@@ -256,7 +256,7 @@ pub fn get_items(conn: &Connection, offset: i64, limit: i64, f: &Filter) -> Resu
         "SELECT id, kind, is_favorite, has_thumb, width, height, duration_ms, taken_at_utc, utc_offset_min, {stack_cols}, {inferred_col},
                 EXISTS (SELECT 1 FROM occurrences o WHERE o.asset_id = assets.id AND o.wa = 1),
                 (SELECT coalesce(c.alias, c.display_name) FROM occurrences o JOIN chats c ON c.id = o.chat_id WHERE o.asset_id = assets.id ORDER BY o.id LIMIT 1),
-                (SELECT group_concat(DISTINCT CASE o.from_me WHEN 1 THEN 'sent:' ELSE 'received:' END || coalesce(s.owner, '')) FROM occurrences o JOIN sources s ON s.id = o.source_id WHERE o.asset_id = assets.id AND o.wa = 1 AND o.from_me IS NOT NULL)
+                (SELECT group_concat(DISTINCT CASE o.from_me WHEN 1 THEN 'sent:' ELSE 'received:' END || replace(coalesce(s.owner, ''), ',', char(31))) FROM occurrences o JOIN sources s ON s.id = o.source_id WHERE o.asset_id = assets.id AND o.wa = 1 AND o.from_me IS NOT NULL)
          FROM assets WHERE {wh} ORDER BY {order} LIMIT ? OFFSET ?"
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -276,7 +276,7 @@ pub fn get_items(conn: &Connection, offset: i64, limit: i64, f: &Filter) -> Resu
             inferred: r.get::<_, i64>(11)? != 0,
             whatsapp: r.get::<_, i64>(12)? != 0,
             chat: r.get(13)?,
-            wa_dirs: r.get::<_, Option<String>>(14)?.map(|s| s.split(',').filter_map(|p| p.split_once(':')).map(|(d, o)| WaDir { direction: d.into(), owner: (!o.is_empty()).then(|| o.to_string()) }).collect()).unwrap_or_default(),
+            wa_dirs: r.get::<_, Option<String>>(14)?.map(|s| s.split(',').filter_map(|p| p.split_once(':')).map(|(d, o)| WaDir { direction: d.into(), owner: (!o.is_empty()).then(|| o.replace('\u{1f}', ",")) }).collect()).unwrap_or_default(),
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -469,7 +469,8 @@ fn now() -> i64 {
 }
 
 fn in_list(ids: &[i64]) -> (String, Vec<Value>) {
-    (vec!["?"; ids.len()].join(","), ids.iter().map(|i| Value::Integer(*i)).collect())
+    // Written out rather than bound: SQLite allows about 32,000 parameters, and a full trash can hold more items than that.
+    (ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(","), vec![])
 }
 
 /// "Delete" means move to the in-app trash (plan, principles): files stay on disk and the move is reversible.
@@ -515,7 +516,18 @@ pub fn delete_permanently(conn: &mut Connection, library: &std::path::Path, ids:
         r.collect::<rusqlite::Result<_>>()?
     };
     let tx = conn.transaction()?;
-    for (id, ..) in &rows {
+    for (id, _, hash, _) in &rows {
+        // Remember it, so the next sync does not bring it back. A merged duplicate is remembered as the copy that was kept.
+        let kept = Some(crate::dedupe::kept_copy(&tx, *id)?).filter(|k| k != id);
+        tx.execute("INSERT OR REPLACE INTO removed_assets (asset_id, content_hash, merged_into, removed_at) VALUES (?1, ?2, ?3, ?4)", rusqlite::params![id, hash, kept, now()])?;
+        tx.execute("UPDATE removed_assets SET merged_into = ?2 WHERE merged_into = ?1", rusqlite::params![id, kept])?;
+        if kept.is_none() {
+            tx.execute(
+                "INSERT OR IGNORE INTO removed_files (source_id, source_path, source_size, source_mtime)
+                 SELECT source_id, source_path, source_size, source_mtime FROM occurrences WHERE asset_id = ?1",
+                [id],
+            )?;
+        }
         tx.execute("DELETE FROM assets WHERE id = ?1", [id])?; // occurrences cascade
     }
     tx.commit()?;
@@ -523,11 +535,38 @@ pub fn delete_permanently(conn: &mut Connection, library: &std::path::Path, ids:
     for (_, path, hash, _) in &rows {
         let _ = std::fs::remove_file(library.join("originals").join(path));
         let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+        let _ = std::fs::remove_file(crate::playback::cache_path(library, &hex));
         for size in crate::thumbs::SIZES {
             let _ = std::fs::remove_file(crate::thumbs::thumb_path(library, size, &hex));
         }
     }
     Ok(TrashStats { count: rows.len() as i64, bytes: rows.iter().map(|r| r.3).sum() })
+}
+
+/// Whether the library can be switched from folder `old` to `new`: always when it is empty, otherwise only if the originals
+/// are already in `new`. Every path is relative to the library folder, so anything else would lose sight of all photos.
+pub fn library_moved(conn: &Connection, old: &std::path::Path, new: &std::path::Path) -> Result<bool> {
+    // A few dozen spread over the library are enough to tell; some files may be missing from both.
+    let sample: Vec<String> = conn
+        .prepare("SELECT path FROM assets WHERE id % max(1, (SELECT count(*) FROM assets) / 50) = 0 OR id = (SELECT max(id) FROM assets) LIMIT 100")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let found = |lib: &std::path::Path| sample.iter().filter(|p| lib.join("originals").join(p).is_file()).count();
+    Ok(sample.is_empty() || (found(new) > 0 && found(new) >= found(old)))
+}
+
+/// How many permanently deleted items are remembered (and so left out of imports).
+pub fn removed_count(conn: &Connection) -> Result<i64> {
+    Ok(conn.query_row("SELECT count(*) FROM removed_assets WHERE allowed = 0 AND merged_into IS NULL", [], |r| r.get(0))?)
+}
+
+/// Let permanently deleted items be imported again. Nothing comes back by itself: they return if a source still has them.
+pub fn removed_allow(conn: &mut Connection) -> Result<usize> {
+    let tx = conn.transaction()?;
+    let n = tx.execute("UPDATE removed_assets SET allowed = 1 WHERE allowed = 0 AND merged_into IS NULL", [])?;
+    tx.execute("DELETE FROM removed_files", [])?;
+    tx.commit()?;
+    Ok(n)
 }
 
 /// Remove items that have been in the trash longer than `days` (the UI promises 30).
@@ -826,5 +865,29 @@ mod tests {
         conn.execute("UPDATE assets SET trashed_at = 1", []).unwrap();
         let trash = Filter { trashed: true, stack_duplicates: true, ..Default::default() };
         assert_eq!(get_items(&conn, 0, 10, &trash).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn the_library_can_only_move_to_where_the_files_are() {
+        let (old, new) = (tempfile::TempDir::new().unwrap(), tempfile::TempDir::new().unwrap());
+        let mut conn = db::open_in_memory().unwrap();
+        assert!(library_moved(&conn, old.path(), new.path()).unwrap(), "an empty library can go anywhere");
+        with_files(&mut conn, old.path());
+        assert!(!library_moved(&conn, old.path(), new.path()).unwrap());
+        for p in conn.prepare("SELECT path FROM assets").unwrap().query_map([], |r| r.get::<_, String>(0)).unwrap().map(|r| r.unwrap()) {
+            let to = new.path().join("originals").join(&p);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            let _ = std::fs::copy(old.path().join("originals").join(&p), to);
+        }
+        assert!(library_moved(&conn, old.path(), new.path()).unwrap());
+    }
+
+    #[test]
+    fn very_large_selections_work() {
+        let mut conn = db::open_in_memory().unwrap();
+        seed(&conn);
+        let ids: Vec<i64> = (1..=60_000).collect();
+        assert!(set_trashed(&conn, &ids, true).unwrap() > 0);
+        assert!(delete_permanently(&mut conn, std::path::Path::new("/nonexistent"), &ids).unwrap().count > 0);
     }
 }

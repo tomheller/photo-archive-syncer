@@ -127,6 +127,8 @@ pub fn run() {
             commands::set_trashed,
             commands::trash_stats,
             commands::delete_permanently,
+            commands::removed_count,
+            commands::removed_allow,
             commands::list_sources,
             commands::dup_scan,
             commands::dup_get_sensitivity,

@@ -40,11 +40,13 @@
   }
 
   async function mergeAll() {
-    const ids = await dups.mergeAllExact();
+    const failed = (e: unknown) => toasts.show(String(e instanceof Error ? e.message : e));
+    let ids: number[];
+    try { ids = await dups.mergeAllExact(); } catch (e) { failed(e); return; }
     if (!ids.length) return;
     toasts.show(`Merged ${plural(ids.length, 'exact match', 'exact matches')}. Chat tags, favorites and locations kept.`, {
       actionLabel: 'Undo',
-      action: () => void dups.undo(ids).then(() => toasts.show(`Restored ${plural(ids.length, 'group')}`))
+      action: () => void dups.undo(ids).then(() => toasts.show(`Restored ${plural(ids.length, 'group')}`), failed)
     });
   }
 </script>

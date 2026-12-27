@@ -59,7 +59,7 @@
   }
   function up(e: PointerEvent) {
     dragging = false;
-    el.releasePointerCapture(e.pointerId);
+    if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
   }
 </script>
 
@@ -70,6 +70,7 @@
   onpointermove={move}
   onpointerdown={down}
   onpointerup={up}
+  onpointercancel={up}
   onpointerleave={() => !dragging && (hoverY = null)}
   role="scrollbar"
   aria-controls="timeline-grid"

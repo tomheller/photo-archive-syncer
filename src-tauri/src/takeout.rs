@@ -253,7 +253,11 @@ pub fn import(
             }
         }
     }
-    let json_names: HashSet<String> = sidecars.keys().cloned().collect();
+    // By folder: a sidecar is always next to its photo, and a large export has tens of thousands of them.
+    let mut json_names: HashMap<String, HashSet<String>> = HashMap::new();
+    for j in sidecars.keys() {
+        json_names.entry(split_dir(j).0.to_string()).or_default().insert(j.clone());
+    }
     // Pass 2: pair each media file with its sidecar, once per internal path (a second part may repeat it).
     let mut owner: HashMap<String, usize> = HashMap::new();
     let mut files: Vec<RemoteFile> = vec![];
@@ -261,7 +265,7 @@ pub fn import(
         if owner.contains_key(&e.path) {
             continue;
         }
-        let sc = match_sidecar(&e.path, &json_names).and_then(|j| sidecars.get(&j).cloned());
+        let sc = json_names.get(split_dir(&e.path).0).and_then(|js| match_sidecar(&e.path, js)).and_then(|j| sidecars.get(&j).cloned());
         if sc.is_some() { out.with_sidecar += 1 } else { out.without_sidecar += 1 }
         owner.insert(e.path.clone(), ai);
         files.push(RemoteFile { path: e.path, size: e.size, mtime: e.mtime, sidecar: sc });

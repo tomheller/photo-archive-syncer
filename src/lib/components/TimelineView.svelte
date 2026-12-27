@@ -75,9 +75,11 @@
   let personMerge = $state(false);
   async function hidePerson() {
     if (!person) return;
-    await people.hide(person.id, true);
-    toasts.show('Hidden. They no longer appear in People.');
-    void goto('/people');
+    await guard(async () => {
+      await people.hide(person!.id, true);
+      toasts.show('Hidden. They no longer appear in People.');
+      void goto('/people');
+    });
   }
   let personRenaming = $state(false);
   let personDraft = $state('');
@@ -327,12 +329,14 @@
 
   async function trash(ids: number[]) {
     if (!ids.length) return;
-    await library.trash(ids, true);
-    selected.clear();
-    if (cleanupView) void cleanup.load();
-    toasts.show(`Moved ${plural(ids.length, 'item')} to Trash`, {
-      actionLabel: 'Undo',
-      action: () => void library.trash(ids, false).then(() => toasts.show(`Restored ${plural(ids.length, 'item')}`))
+    await guard(async () => {
+      await library.trash(ids, true);
+      selected.clear();
+      if (cleanupView) void cleanup.load();
+      toasts.show(`Moved ${plural(ids.length, 'item')} to Trash`, {
+        actionLabel: 'Undo',
+        action: () => void guard(async () => { await library.trash(ids, false); toasts.show(`Restored ${plural(ids.length, 'item')}`); })
+      });
     });
   }
   /** "These are fine": they stop being offered for clean-up. */
@@ -347,33 +351,40 @@
   }
   async function restore(ids: number[]) {
     if (!ids.length) return;
-    await library.trash(ids, false);
-    selected.clear();
-    toasts.show(`Restored ${plural(ids.length, 'item')}. Chat tags, favorites and locations are as you left them.`);
+    await guard(async () => {
+      await library.trash(ids, false);
+      selected.clear();
+      toasts.show(`Restored ${plural(ids.length, 'item')}. Chat tags, favorites and locations are as you left them.`);
+    });
   }
   async function askDelete(ids: number[] | null) {
-    const s = await library.stats(ids ?? undefined);
-    if (s.count) confirm = { ids, ...s };
+    await guard(async () => {
+      const s = await library.stats(ids ?? undefined);
+      if (s.count) confirm = { ids, ...s };
+    });
   }
   async function reallyDelete() {
     const c = confirm;
     confirm = null;
     if (!c) return;
-    const ids = c.ids ?? (await collectAllTrashedIds());
-    const r = await library.deleteForever(ids);
-    selected.clear();
-    toasts.show(`Deleted ${plural(r.count, 'item')} permanently (${fmtBytes(r.bytes)})`);
+    await guard(async () => {
+      const ids = c.ids ?? (await collectAllTrashedIds());
+      const r = await library.deleteForever(ids);
+      selected.clear();
+      toasts.show(`Deleted ${plural(r.count, 'item')} permanently (${fmtBytes(r.bytes)})`);
+    });
   }
   // "Empty trash" targets everything in the trash, not just what's been scrolled into the cache.
   async function collectAllTrashedIds(): Promise<number[]> {
     const { getItems } = await import('#lib/api');
     const out: number[] = [];
     const { mockItems } = await import('#lib/mock/library');
-    for (let off = 0; off < library.total; off += 2000) {
+    // Until a page comes back empty: `library.total` only counts what the photo/video filter shows.
+    for (let off = 0; ; off += 2000) {
       const page = inTauri ? await getItems(off, 2000, { trashed: true }) : mockItems(off, 2000, { trashed: true });
+      if (!page.length) return out;
       out.push(...page.map((i) => i.id));
     }
-    return out;
   }
 
   // From the keyboard: Delete acts on the selection, or on the focused item.

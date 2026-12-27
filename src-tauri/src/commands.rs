@@ -150,6 +150,10 @@ pub fn set_library(path: String, state: State<AppState>) -> CmdResult<()> {
         return Err("An import is running; wait for it to finish first.".into());
     }
     let p = PathBuf::from(&path);
+    let old = state.library.lock().unwrap().clone();
+    if !query::library_moved(&state.reader.lock().unwrap(), &old, &p).map_err(err)? {
+        return Err(format!("Your photos are in {}. Close the app, move or copy that whole folder to its new place, then choose it here.", old.display()));
+    }
     std::fs::create_dir_all(&p).map_err(err)?;
     db::set_setting(&state.reader.lock().unwrap(), "library_path", &path).map_err(err)?;
     *state.library.lock().unwrap() = p;
@@ -383,6 +387,21 @@ pub fn delete_permanently(ids: Vec<i64>, state: State<AppState>) -> CmdResult<qu
     query::delete_permanently(&mut state.reader.lock().unwrap(), &library, &ids).map_err(err)
 }
 
+/// How many permanently deleted items are kept out of imports.
+#[tauri::command]
+pub fn removed_count(state: State<AppState>) -> CmdResult<i64> {
+    query::removed_count(&state.reader.lock().unwrap()).map_err(err)
+}
+
+/// Let permanently deleted items be imported again.
+#[tauri::command]
+pub fn removed_allow(state: State<AppState>) -> CmdResult<usize> {
+    if state.running.lock().unwrap().is_some() {
+        return Err("Wait for the running job to finish first.".into());
+    }
+    query::removed_allow(&mut state.reader.lock().unwrap()).map_err(err)
+}
+
 #[tauri::command]
 pub fn list_sources(state: State<AppState>) -> CmdResult<Vec<query::SourceInfo>> {
     query::list_sources(&state.reader.lock().unwrap()).map_err(err)
@@ -412,20 +431,28 @@ fn new_job(conn: &Connection, kind: &str, payload: serde_json::Value) -> rusqlit
     Ok(conn.last_insert_rowid())
 }
 
+/// A crash inside a job becomes an ordinary failure, so it is shown and the next job can still run.
+fn no_panic<T>(f: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|p| {
+        let why = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "unknown cause".into());
+        Err(anyhow::anyhow!("Something went wrong inside the app ({why})."))
+    })
+}
+
 /// Run one job to completion, recording progress and the outcome. Returns true if it finished without error or cancel.
 fn run_job(app: &AppHandle, conn: &mut Connection, progress_conn: &Connection, library: &std::path::Path, id: i64, kind: &'static str, cancel: &AtomicBool, work: Work) -> bool {
     let emit = |ev: JobEvent| {
         let _ = app.emit("job-progress", ev);
     };
     let mut last = Instant::now() - Duration::from_secs(1);
-    let result = work(conn, library, cancel, &mut |done, total| {
+    let result = no_panic(|| work(conn, library, cancel, &mut |done, total| {
         // ~10 Hz, but always deliver the final tick
         if last.elapsed() >= Duration::from_millis(100) || done == total {
             last = Instant::now();
             let _ = conn_progress(progress_conn, id, done, total);
             emit(JobEvent { id, kind, state: "running", done, total, summary: None, error: None });
         }
-    });
+    }));
     let (state_s, summary, error, ok): (&'static str, _, _, bool) = match result {
         Ok((v, true)) => ("cancelled", Some(v), None, false),
         Ok((v, false)) => ("done", Some(v), None, true),
@@ -470,7 +497,16 @@ fn start_job(app: AppHandle, state: &AppState, kind: &'static str, payload: serd
     *running = Some((id, cancel.clone()));
     drop(running);
 
+    /// Frees the job slot however the thread ends.
+    struct Free(AppHandle);
+    impl Drop for Free {
+        fn drop(&mut self) {
+            *self.0.state::<AppState>().running.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
     std::thread::spawn(move || {
+        let _free = Free(app.clone());
         let ok = run_job(&app, &mut conn, &progress_conn, &library, id, kind, &cancel, work);
         if ok && then_scan {
             if let Ok(id2) = new_job(&conn, "dup_scan", serde_json::json!({ "after": kind })) {
@@ -499,7 +535,6 @@ fn start_job(app: AppHandle, state: &AppState, kind: &'static str, payload: serd
             let _ = crate::media_class::measure_pending(&mut conn, &library, &cancel);
             let _ = crate::geo::geocode_pending(&mut conn); // quick, and a failure must not fail the import
         }
-        *app.state::<AppState>().running.lock().unwrap() = None;
     });
     Ok(id)
 }
@@ -727,21 +762,23 @@ pub fn takeout_set_auto(on: bool, state: State<AppState>) -> CmdResult<()> {
 pub fn watch_inbox(app: AppHandle) {
     std::thread::spawn(move || {
         let mut last: Vec<String> = vec![];
+        // What the last automatic import was started for. An export with an unreadable file stays "new", and without this it
+        // would be imported again every 20 seconds.
+        let mut tried: Vec<takeout::InboxItem> = vec![];
         loop {
             std::thread::sleep(Duration::from_secs(20));
             let state = app.state::<AppState>();
-            let (status, inbox) = {
-                let c = state.reader.lock().unwrap();
-                (takeout_status_of(&c), inbox_of(&c))
-            };
-            let _ = inbox;
-            let pending: Vec<String> = status.items.iter().filter(|i| i.ready && !i.imported).map(|i| i.name.clone()).collect();
+            let status = takeout_status_of(&state.reader.lock().unwrap());
+            let waiting: Vec<takeout::InboxItem> = status.items.into_iter().filter(|i| i.ready && !i.imported).collect();
+            let pending: Vec<String> = waiting.iter().map(|i| i.name.clone()).collect();
             if pending != last {
                 last = pending.clone();
                 let _ = app.emit("takeout-changed", ());
             }
-            if status.auto_import && !pending.is_empty() && state.running.lock().unwrap().is_none() {
-                let _ = start_takeout_import(app.clone(), &state);
+            if !status.auto_import {
+                tried.clear(); // switching it on again is a fresh start
+            } else if waiting.iter().any(|w| !tried.contains(w)) && state.running.lock().unwrap().is_none() && start_takeout_import(app.clone(), &state).is_ok() {
+                tried = waiting;
             }
         }
     });
@@ -846,28 +883,31 @@ fn put_setting(conn: &Connection, key: &str, value: Option<&str>) -> rusqlite::R
         None => conn.execute("DELETE FROM settings WHERE key = ?1", [key]).map(|_| ()),
     }
 }
-/// Store the key itself, only when the user asked for that. The database file is made readable by its owner alone.
 /// Decrypt a WhatsApp backup into a private temporary folder (deleted when the returned `TempDir` drops). The key comes from
 /// memory, from the copy stored in the library, or from 1Password, in that order. Also returns a key that was just fetched.
 fn decrypt_backup(reference: &str, stored: Option<String>, src: &std::path::Path, wait: Duration) -> CmdResult<(tempfile::TempDir, PathBuf, Option<zeroize::Zeroizing<String>>)> {
-    let (key, fresh) = match secrets::cached(reference).or_else(|| stored.map(zeroize::Zeroizing::new)) {
-        Some(k) => (k, None),
-        None => { let k = secrets::read_key(reference, wait).map_err(err)?; (k.clone(), Some(k)) }
-    };
     let dir = tempfile::tempdir().map_err(err)?;
     let out = dir.path().join("msgstore.db");
+    for key in [secrets::cached(reference), stored.map(zeroize::Zeroizing::new)].into_iter().flatten() {
+        match crypt15::decrypt_file(src, &key, &out) {
+            Ok(_) => return Ok((dir, out, None)),
+            // A cached or stored key that no longer opens the backup is stale (WhatsApp made a new one): ask 1Password for the current key.
+            Err(crypt15::Crypt15Error::WrongKey) => secrets::forget_cached(),
+            Err(e) => return Err(err(e)),
+        }
+    }
+    let key = secrets::read_key(reference, wait).map_err(err)?;
     if let Err(e) = crypt15::decrypt_file(src, &key, &out) {
-        // A cached or stored key that no longer opens the backup is stale; do not keep offering it.
         if matches!(e, crypt15::Crypt15Error::WrongKey) { secrets::forget_cached(); }
         return Err(err(e));
     }
-    Ok((dir, out, fresh))
+    Ok((dir, out, Some(key)))
 }
 
 /// After a phone sync: sort the phone's WhatsApp items into chats using the database just copied from it. Nothing for the
 /// user to do; the decrypted copy lives only for this call. Returns None when there is nothing to do, Err with a plain message otherwise.
 fn auto_match_chats(conn: &mut Connection, source_id: i64, serial: &str, report: &devices::WaDbReport) -> Option<Result<whatsapp::ResolveSummary, String>> {
-    let unsorted: i64 = conn.query_row("SELECT count(*) FROM occurrences WHERE wa = 1 AND chat_id IS NULL", [], |r| r.get(0)).unwrap_or(0);
+    let unsorted: i64 = conn.query_row("SELECT count(*) FROM occurrences WHERE wa = 1 AND chat_id IS NULL AND source_id = ?1", [source_id], |r| r.get(0)).unwrap_or(0);
     if unsorted == 0 && !report.pulled {
         return None;
     }
@@ -892,6 +932,7 @@ fn auto_match_chats(conn: &mut Connection, source_id: i64, serial: &str, report:
     Some(r.map_err(|e| format!("Chats were not matched: {e:#}")))
 }
 
+/// Store the key itself, only when the user asked for that. The database file is made readable by its owner alone.
 fn store_key(conn: &Connection, source_id: Option<i64>, key: &str) {
     let _ = put_setting(conn, &format!("{}.key", key_setting(source_id)), Some(key));
     #[cfg(unix)]
@@ -1391,12 +1432,32 @@ fn mime_for(path: &std::path::Path) -> &'static str {
 
 /// Makes (or finds) the playable H.264 copy of a video the viewer cannot decode; `media://localhost/<id>/web` then serves it.
 #[tauri::command]
-pub fn video_prepare(id: i64, state: State<AppState>) -> CmdResult<()> {
+pub async fn video_prepare(id: i64, state: State<'_, AppState>) -> CmdResult<()> {
     let (rel, hash): (String, Vec<u8>) = state.reader.lock().unwrap()
         .query_row("SELECT path, content_hash FROM assets WHERE id = ?1 AND kind = 'video'", [id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
     let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
     let lib = state.library.lock().unwrap().clone();
-    crate::playback::ensure(&lib, &hex, &lib.join("originals").join(rel)).map(|_| ()).map_err(err)
+    // Converting takes a while: off the main thread, or the window freezes until ffmpeg is done.
+    tauri::async_runtime::spawn_blocking(move || crate::playback::ensure(&lib, &hex, &lib.join("originals").join(rel)).map(|_| ()).map_err(err)).await.map_err(err)?
+}
+
+/// The file behind `<asset id>`, or behind `<asset id>/web` (the converted copy made by `video_prepare`).
+fn media_path(app: &AppHandle, uri_path: &str) -> Option<PathBuf> {
+    let trimmed = uri_path.trim_matches('/');
+    let (id_part, converted) = match trimmed.strip_suffix("/web") { Some(i) => (i, true), None => (trimmed, false) };
+    let id = id_part.parse::<i64>().ok()?;
+    let state = app.state::<AppState>();
+    let (rel, hash): (String, Vec<u8>) = state.reader.lock().unwrap().query_row("SELECT path, content_hash FROM assets WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).ok()?;
+    let lib = state.library.lock().unwrap().clone();
+    Some(if converted { crate::playback::cache_path(&lib, &ingest::hex(&hash)) } else { lib.join("originals").join(rel) })
+}
+
+/// The whole file and its type, for a browser that did not ask for a part of it: streamed, as a video can be larger than memory.
+pub fn media_file(app: &AppHandle, uri_path: &str) -> Option<(std::fs::File, u64, &'static str)> {
+    let path = media_path(app, uri_path)?;
+    let f = std::fs::File::open(&path).ok()?;
+    let len = f.metadata().ok()?.len();
+    Some((f, len, mime_for(&path)))
 }
 
 /// `media://localhost/<asset id>` — the original file, with Range support so video can seek.
@@ -1404,18 +1465,7 @@ pub fn video_prepare(id: i64, state: State<AppState>) -> CmdResult<()> {
 pub fn media_response(app: &AppHandle, uri_path: &str, range: Option<&str>) -> Response<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
     let status = |s: StatusCode| Response::builder().status(s).body(Vec::new()).unwrap();
-    let trimmed = uri_path.trim_matches('/');
-    let (id_part, converted) = match trimmed.strip_suffix("/web") { Some(i) => (i, true), None => (trimmed, false) };
-    let Some(id) = id_part.parse::<i64>().ok() else { return status(StatusCode::NOT_FOUND) };
-    let state = app.state::<AppState>();
-    let row: Option<(String, Vec<u8>)> = state.reader.lock().unwrap().query_row("SELECT path, content_hash FROM assets WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).ok();
-    let Some((rel, hash)) = row else { return status(StatusCode::NOT_FOUND) };
-    let lib = state.library.lock().unwrap().clone();
-    let path = if converted {
-        crate::playback::cache_path(&lib, &hash.iter().map(|b| format!("{b:02x}")).collect::<String>())
-    } else {
-        lib.join("originals").join(rel)
-    };
+    let Some(path) = media_path(app, uri_path) else { return status(StatusCode::NOT_FOUND) };
     let Ok(mut f) = std::fs::File::open(&path) else { return status(StatusCode::NOT_FOUND) };
     let Ok(len) = f.metadata().map(|m| m.len()) else { return status(StatusCode::NOT_FOUND) };
     let base = |s: StatusCode| {
@@ -1494,5 +1544,12 @@ mod tests {
         assert_eq!(parse_range("bytes=0-", 0), None);
         // open-ended requests on a huge file are capped so we never load it whole
         assert_eq!(parse_range("bytes=0-", 1 << 40), Some((0, MAX_CHUNK - 1)));
+    }
+
+    #[test]
+    fn a_crash_in_a_job_is_an_ordinary_failure() {
+        let r = no_panic(|| -> anyhow::Result<()> { panic!("bad pixel") });
+        assert!(r.unwrap_err().to_string().contains("bad pixel"));
+        assert_eq!(no_panic(|| Ok(3)).unwrap(), 3);
     }
 }

@@ -220,24 +220,59 @@ pub fn picks(conn: &Connection, year: i32) -> Result<BTreeMap<u32, i64>> {
     Ok(ok)
 }
 
+type Picks = BTreeMap<u32, i64>;
+
+/// Point every pick of photo `from` at `to` (its duplicate was merged). Returns what was changed as (setting, slot, old photo).
+pub fn replace_pick(conn: &Connection, from: i64, to: i64) -> Result<Vec<(String, u32, i64)>> {
+    let all: Vec<(String, String)> = conn
+        .prepare("SELECT key, value FROM settings WHERE key GLOB 'calendar.[0-9]*'")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut changed = vec![];
+    for (key, json) in all {
+        let Ok(mut m) = serde_json::from_str::<Picks>(&json) else { continue };
+        let slots: Vec<u32> = m.iter().filter(|(_, id)| **id == from).map(|(s, _)| *s).collect();
+        if slots.is_empty() { continue; }
+        for s in slots {
+            m.insert(s, to);
+            changed.push((key.clone(), s, from));
+        }
+        crate::db::set_setting(conn, &key, &serde_json::to_string(&m)?)?;
+    }
+    Ok(changed)
+}
+
+/// Undo of `replace_pick` for one slot, unless the user has picked something else since.
+pub fn restore_pick(conn: &Connection, key: &str, slot: u32, now: i64, old: i64) -> Result<()> {
+    let Some(mut m) = crate::db::get_setting(conn, key)?.and_then(|s| serde_json::from_str::<Picks>(&s).ok()) else { return Ok(()) };
+    if m.get(&slot) == Some(&now) {
+        m.insert(slot, old);
+        crate::db::set_setting(conn, key, &serde_json::to_string(&m)?)?;
+    }
+    Ok(())
+}
+
 /// Set (or clear, with None) one slot's pick and mirror all picks into the year's album.
 pub fn set_pick(conn: &mut Connection, year: i32, slot: u32, asset: Option<i64>) -> Result<BTreeMap<u32, i64>> {
     if slot > 12 { bail!("A calendar has a cover and twelve months."); }
     let mut m = picks(conn, year)?;
+    let before: Vec<i64> = m.values().copied().collect();
     match asset { Some(id) => { m.insert(slot, id); } None => { m.remove(&slot); } }
     crate::db::set_setting(conn, &key(year), &serde_json::to_string(&m)?)?;
-    sync_album(conn, year, &m)?;
+    sync_album(conn, year, &before, &m)?;
     Ok(m)
 }
 
-fn sync_album(conn: &mut Connection, year: i32, m: &BTreeMap<u32, i64>) -> Result<()> {
+/// Only the picks themselves are added and taken out: the album may hold photos the user put there.
+fn sync_album(conn: &mut Connection, year: i32, before: &[i64], m: &BTreeMap<u32, i64>) -> Result<()> {
     let name = format!("Kalender {year}");
     let id: i64 = match conn.query_row("SELECT id FROM albums WHERE name = ?1", [&name], |r| r.get(0)) {
         Ok(id) => id,
         Err(_) => crate::albums::create(conn, &name)?,
     };
-    conn.execute("DELETE FROM album_assets WHERE album_id = ?1", [id])?;
     let ids: Vec<i64> = m.values().copied().collect();
+    let dropped: Vec<i64> = before.iter().copied().filter(|b| !ids.contains(b)).collect();
+    crate::albums::remove(conn, id, &dropped)?;
     crate::albums::add(conn, id, &ids)?;
     if let Some(c) = m.get(&0).or_else(|| m.values().next()) { crate::albums::set_cover(conn, id, *c)?; }
     Ok(())
