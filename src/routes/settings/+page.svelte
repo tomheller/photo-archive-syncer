@@ -5,6 +5,7 @@
   import { jobs } from '#lib/jobs.svelte';
   import { toasts } from '#lib/toasts.svelte';
   import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
+  import { features } from '#lib/features.svelte';
   import { people } from '#lib/people.svelte';
   import type { FaceStats } from '#lib/api';
   import { fmtBytes } from '#lib/format';
@@ -59,6 +60,7 @@
     catch (e) { toasts.show(String(e instanceof Error ? e.message : e)); }
     busy = false;
   }
+  async function toggleCalendar() { try { await features.set('calendar', !features.calendar); } catch (e) { toasts.show(String(e instanceof Error ? e.message : e)); } }
   // ---- restore ----
   let ro = $state<RestoreOptions | null>(null);
   let asking = $state<{ name: string | null; at?: number } | null>(null);
@@ -205,6 +207,13 @@
             <div class="row"><span>Pause scanning</span><button class="sw" class:on={fs.paused} role="switch" aria-checked={fs.paused} aria-label="Pause scanning" onclick={() => opt('paused')}></button></div>
             <div class="row"><span class="dim t12">{fs.faces.toLocaleString('en')} faces · {fs.people.toLocaleString('en')} people · {fmtBytes(fs.bytes)}</span><button class="btn out-d" disabled={fs.faces === 0} onclick={() => (confirmFaces = true)}>Delete all face data…</button></div>
           {/if}
+        </div>
+      </section>
+
+      <section>
+        <h2 class="h15" id="features">Features</h2>
+        <div class="card">
+          <div class="row"><span>Calendar<br /><span class="dim t12">Choose a photo for each month and export them for a printed calendar. Switching it off only hides it: your picks and calendar albums are kept.</span></span><button class="sw" class:on={features.calendar} role="switch" aria-checked={features.calendar} aria-label="Calendar" onclick={toggleCalendar}></button></div>
         </div>
       </section>
 

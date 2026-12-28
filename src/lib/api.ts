@@ -323,6 +323,9 @@ export type CalendarOrientation = 'landscape' | 'portrait' | 'any';
 export type CalendarExport = { folder: string; files: number; missingSlots: number[]; notJpeg: string[]; lowRes: string[] };
 /** Slot 0 is the cover (best of the whole year), 1-12 the months. */
 export const calendarCandidates = (sourceYear: number, targetYear: number, perSlot: number, orientation: CalendarOrientation) => invoke<CalendarPlan>('calendar_candidates', { sourceYear, targetYear, perSlot, orientation });
+export type Features = { calendar: boolean };
+export const featuresGet = () => invoke<Features>('features_get');
+export const featuresSet = (key: keyof Features, on: boolean) => invoke<Features>('features_set', { key, on });
 export const calendarPicks = (year: number) => invoke<Record<string, number>>('calendar_picks', { year });
 export const calendarSetPick = (year: number, slot: number, assetId: number | null) => invoke<Record<string, number>>('calendar_set_pick', { year, slot, assetId });
 /** Desktop only: asks for a folder, then copies the picks there as 00_Titel, 01_Januar, ... Resolves null if the user backed out. */

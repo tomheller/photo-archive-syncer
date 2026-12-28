@@ -179,6 +179,8 @@ pub fn run() {
             commands::chats_resolve,
             commands::settings_overview,
             commands::backup_now,
+            commands::features_get,
+            commands::features_set,
             commands::restore_options,
             commands::restore_start,
             commands::chats_resolve_backup,

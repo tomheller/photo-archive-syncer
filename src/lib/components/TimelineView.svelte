@@ -145,7 +145,7 @@
     const on = !chat.hidden;
     await guard(async () => {
       await chats.setHidden(chat!.id, on);
-      toasts.show(on ? 'Hidden. Its photos no longer show in the library, search or calendar, only in this chat.' : 'Its photos show in the library again.');
+      toasts.show(on ? 'Hidden. Its photos no longer show in the library, search or map, only in this chat.' : 'Its photos show in the library again.');
       await loadChat(); await library.reload();
     });
   }
@@ -523,7 +523,7 @@
     {/if}
     {#if chatView}
       {#if chat}
-        {#if chat.hidden}<span class="chip" style="flex-shrink:0" title="Its photos are left out of the library, search, map and calendar"><Icon name="eyeoff" />Hidden</span>{/if}
+        {#if chat.hidden}<span class="chip" style="flex-shrink:0" title="Its photos are left out of the library, search and map"><Icon name="eyeoff" />Hidden</span>{/if}
         <button class="btn" onclick={() => { chatDraft = chat!.name; chatRenaming = true; }}>Rename</button>
         <button class="btn" onclick={() => (chatPicker = { kind: 'merge' })}>Merge with…</button>
         <button class="btn" onclick={toggleHidden}><Icon name="eyeoff" />{chat.hidden ? 'Show chat content again' : 'Hide chat content'}</button>

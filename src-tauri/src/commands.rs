@@ -188,6 +188,31 @@ pub fn set_library(path: String, state: State<AppState>) -> CmdResult<()> {
     Ok(())
 }
 
+/// Optional parts of the app the user has switched on. Off by default.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Features {
+    pub calendar: bool,
+}
+
+fn features(conn: &Connection) -> Features {
+    Features { calendar: setting(conn, "feature_calendar").as_deref() == Some("1") }
+}
+
+#[tauri::command]
+pub fn features_get(state: State<AppState>) -> CmdResult<Features> {
+    Ok(features(&state.reader.lock().unwrap()))
+}
+
+#[tauri::command]
+pub fn features_set(key: String, on: bool, state: State<AppState>) -> CmdResult<Features> {
+    if key != "calendar" {
+        return Err("Unknown feature.".into());
+    }
+    let conn = state.reader.lock().unwrap();
+    db::set_setting(&conn, "feature_calendar", if on { "1" } else { "0" }).map_err(err)?;
+    Ok(features(&conn))
+}
+
 /// What can be restored: the backups, and whether the library is empty while its folder still holds photos.
 #[tauri::command]
 pub fn restore_options(state: State<AppState>) -> CmdResult<restore::Options> {
@@ -1613,5 +1638,13 @@ mod tests {
         assert_eq!(*st.library.lock().unwrap(), lib.path(), "still knows where the photos are");
         let kept = restore::options(&st.reader.lock().unwrap(), lib.path()).unwrap().damaged.unwrap();
         assert_eq!(std::fs::read(data.path().join(kept)).unwrap(), vec![0x5A; 8192], "put aside, not deleted");
+    }
+
+    #[test]
+    fn the_calendar_is_off_until_switched_on() {
+        let conn = db::open_in_memory().unwrap();
+        assert!(!features(&conn).calendar);
+        db::set_setting(&conn, "feature_calendar", "1").unwrap();
+        assert!(features(&conn).calendar);
     }
 }

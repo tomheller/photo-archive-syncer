@@ -550,7 +550,7 @@ fn drop_removed(conn: &Connection, library: &Path, side: &Sidecar) -> Result<usi
 }
 
 /// Settings that describe the library rather than this computer. Anything else in the export is ignored.
-pub const PORTABLE: [&str; 6] = ["trip_params", "trip_homes", "trip_homes_auto", "dup_sensitivity", "faces_consent", "faces_auto"];
+pub const PORTABLE: [&str; 7] = ["trip_params", "trip_homes", "trip_homes_auto", "dup_sensitivity", "faces_consent", "faces_auto", "feature_calendar"];
 
 /// Favorites, albums, trips, dates, chats, calendar and names, from the export. Returns how many people wait for a face scan.
 fn curate(conn: &Connection, library: &Path, side: &mut Sidecar) -> Result<usize> {

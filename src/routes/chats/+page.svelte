@@ -58,7 +58,7 @@
     <div class="cgrid">
       {#each list as c (c.id)}
         <a class="ccard" class:hid={c.hidden} href="/chats/{c.id}" aria-label="{c.name}, {plural(c.items, 'item')}">
-          <div class="cv"><TripCover id={c.coverId} size={256} />{#if c.hidden}<span class="lk" title="Hidden from the library, search and calendar"><Icon name="eyeoff" size="l" /></span>{/if}</div>
+          <div class="cv"><TripCover id={c.coverId} size={256} />{#if c.hidden}<span class="lk" title="Hidden from the library, search and map"><Icon name="eyeoff" size="l" /></span>{/if}</div>
           <div class="fx col g4">
             <h3 class="nm">{c.name}{#if c.hidden} <span class="chip" style="height:18px;padding:0 6px;font-size:11px">Hidden</span>{/if}{#if c.isGroup} <span class="chip" style="height:18px;padding:0 6px;font-size:11px">Group</span>{/if}</h3>
             <span class="t12 dim">{plural(c.items, 'item')}{c.latestUtc ? ` · latest ${dateRange(c.latestUtc, c.latestUtc, 0)}` : ''}</span>
