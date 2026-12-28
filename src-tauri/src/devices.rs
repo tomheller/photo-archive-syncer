@@ -471,21 +471,12 @@ pub fn read_wa_db_report(library: &Path, source_id: i64) -> Option<WaDbReport> {
     serde_json::from_slice(&std::fs::read(wa_db_dir(library, source_id).join("backup.json")).ok()?).ok().filter(|r: &WaDbReport| Path::new(&r.local_path).is_file())
 }
 
-/// Pull the newest WhatsApp backup file (`msgstore.db.crypt15`) from the phone, unless the copy we have is already current.
-/// Never fails the sync: a phone without WhatsApp, or without backups, simply has none.
-/// The newest full WhatsApp backup on the phone.
+/// The newest full WhatsApp backup on the phone. When two were saved in the same second, the current one ("msgstore.db.crypt15")
+/// wins over a dated older one, whatever order the phone lists them in.
 fn newest_wa_backup(dev: &dyn DeviceConnector) -> Option<RemoteFile> {
-    let mut best: Option<RemoteFile> = None;
-    for d in WA_DB_DIRS {
-        if let Some(files) = dev.list_files(d).ok().flatten() {
-            for f in files {
-                if is_wa_db_name(f.path.rsplit('/').next().unwrap_or("")) && best.as_ref().is_none_or(|b| f.mtime > b.mtime) {
-                    best = Some(f);
-                }
-            }
-        }
-    }
-    best
+    let name = |f: &RemoteFile| f.path.rsplit('/').next().unwrap_or("").to_string();
+    let files = WA_DB_DIRS.iter().filter_map(|d| dev.list_files(d).ok().flatten()).flatten();
+    files.filter(|f| is_wa_db_name(&name(f))).max_by_key(|f| (f.mtime, std::cmp::Reverse(name(f).len())))
 }
 
 /// What the setup guide's test says about WhatsApp's backup, without copying it.
@@ -536,6 +527,8 @@ pub fn roots_of(conn: &Connection, source_id: i64) -> Result<Vec<Root>> {
     Ok(cfg.and_then(|c| serde_json::from_str::<Profile>(&c).ok()).unwrap_or_default().roots)
 }
 
+/// Pull the newest WhatsApp backup file (`msgstore.db.crypt15`) from the phone, unless the copy we have is already current.
+/// A phone without WhatsApp, or without backups, simply has none.
 pub fn fetch_wa_database(dev: &dyn DeviceConnector, library: &Path, source_id: i64) -> Result<Option<WaDbReport>> {
     let Some(f) = newest_wa_backup(dev) else { return Ok(None) };
     let name = f.path.rsplit('/').next().unwrap_or("msgstore.db.crypt15").to_string();
@@ -898,6 +891,24 @@ mod tests {
         set_since(&conn, id, Some(5)).unwrap();
         set_roots(&conn, id, vec![root("x", "Camera", "/sdcard/DCIM/Camera", true)]).unwrap();
         assert_eq!(list(&conn, &[]).unwrap()[0].since, Some(5));
+    }
+
+    #[test]
+    fn the_current_whatsapp_backup_wins_a_tie_in_any_order() {
+        struct Listed(Vec<(&'static str, i64)>);
+        impl DeviceConnector for Listed {
+            fn list_files(&self, root: &str) -> Result<Option<Vec<RemoteFile>>> {
+                let lines: String = self.0.iter().map(|(n, t)| format!("5 {t} {root}/{n}\n")).collect();
+                Ok((root == WA_DB_DIRS[0]).then(|| parse_stat_lines(&lines, root)))
+            }
+            fn pull(&self, _: &str, _: &Path) -> Result<()> {
+                unreachable!()
+            }
+        }
+        let (now, old) = ("msgstore.db.crypt15", "msgstore-2024-01-01.1.db.crypt14");
+        for (files, want) in [(vec![(now, 7), (old, 7)], now), (vec![(old, 7), (now, 7)], now), (vec![(now, 7), (old, 8)], old)] {
+            assert!(newest_wa_backup(&Listed(files)).unwrap().path.ends_with(want));
+        }
     }
 
     #[test]
