@@ -22,6 +22,14 @@ The app uses these tools when they are installed: `adb` (phones), `ffmpeg` (some
 `op` (a WhatsApp key kept in 1Password) and `rclone` (Takeout files from Google Drive).
 Settings shows which ones it found.
 
+## Optional: search by what is in a picture
+
+Finding faces works out of the box. Tags ("beach", "dog") and searching by content need an image model, a
+one-time download of about 155 MB: open **Settings > Tags and content search**, or the last step of the
+setup guide, choose **Download model**, then **Start tagging**. The model runs on your computer and no photo is uploaded.
+
+## Updates
+
 It looks for new versions and offers to install them. You can switch that off in Settings.
 
 ## Build it yourself

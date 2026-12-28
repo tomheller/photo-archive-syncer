@@ -5,12 +5,13 @@
   import { jobs } from '#lib/jobs.svelte';
   import { toasts } from '#lib/toasts.svelte';
   import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
+  import TagModel from '#lib/components/TagModel.svelte';
   import { updates, RELEASES } from '#lib/updates.svelte';
   import { features } from '#lib/features.svelte';
   import { people } from '#lib/people.svelte';
   import type { FaceStats } from '#lib/api';
   import { fmtBytes } from '#lib/format';
-  import { tagsStatus, tagsSetAuto, tagsInstall, tagsScan, type TagsStatus, healthCheck, healthReport, type HealthReport, inTauri, isWeb, webStatus, webSet, type WebStatus, settingsOverview, backupNow, setLibrary, pickFolder, removedCount, removedAllow, restoreOptions, restoreStart, type RestoreOptions, type SettingsOverview } from '#lib/api';
+  import { healthCheck, healthReport, type HealthReport, inTauri, isWeb, webStatus, webSet, type WebStatus, settingsOverview, backupNow, setLibrary, pickFolder, removedCount, removedAllow, restoreOptions, restoreStart, type RestoreOptions, type SettingsOverview } from '#lib/api';
   import { mockSettings, mockBackup, mockRestoreOptions } from '#lib/mock/settings';
 
   let o = $state<SettingsOverview | null>(null);
@@ -27,13 +28,6 @@
   let fs = $state<FaceStats | null>(null);
   let confirmFaces = $state(false);
   const loadFaces = async () => { fs = await people.stats(); };
-  let tags = $state<TagsStatus | null>(null);
-  let tagsErr = $state('');
-  const loadTags = async () => { if (inTauri && !isWeb) tags = await tagsStatus(); };
-  const tagsBusy = $derived(jobs.current?.state === 'running');
-  async function tagsDo(f: () => Promise<unknown>) { tagsErr = ''; try { await f(); } catch (e) { tagsErr = String(e instanceof Error ? e.message : e); } }
-  const tagsJobDone = $derived((jobs.current?.kind === 'tag_scan' || jobs.current?.kind === 'tags_install') && jobs.current.state !== 'running');
-  $effect(() => { if (tagsJobDone) void loadTags(); });
   let health = $state<HealthReport | null>(null);
   let healthErr = $state('');
   const loadHealth = async () => { if (inTauri) health = await healthReport(); };
@@ -41,7 +35,7 @@
   const ranHealth = $derived(jobs.current?.kind === 'health_check' && jobs.current.state === 'done');
   $effect(() => { if (ranHealth) void loadHealth(); });
   const problems = $derived(health ? health.missing + health.changed + health.unreadable : 0);
-  onMount(() => { void loadTags(); void loadHealth(); void loadRemoved(); void loadRestore(); void load().then(async () => { await tick(); if (location.hash) document.querySelector(location.hash)?.scrollIntoView(); }); void loadFaces(); void loadWeb(); });
+  onMount(() => { void loadHealth(); void loadRemoved(); void loadRestore(); void load().then(async () => { await tick(); if (location.hash) document.querySelector(location.hash)?.scrollIntoView(); }); void loadFaces(); void loadWeb(); });
   async function opt(key: 'auto' | 'paused') {
     if (!fs) return;
     const v = !fs[key];
@@ -75,7 +69,7 @@
     try { await restoreStart(a.name); } catch (e) { toasts.show(String(e instanceof Error ? e.message : e)); }
   }
   // Everything on this page may be different after a restore.
-  $effect(() => { if (jobs.revision && (jobs.restored || jobs.current?.kind === 'restore')) { void load(); void loadRestore(); void loadRemoved(); void loadFaces(); void loadTags(); } });
+  $effect(() => { if (jobs.revision && (jobs.restored || jobs.current?.kind === 'restore')) { void load(); void loadRestore(); void loadRemoved(); void loadFaces(); } });
   let removed = $state(0);
   const loadRemoved = async () => { if (inTauri) removed = await removedCount(); };
   async function allowRemoved() {
@@ -156,20 +150,12 @@
       </section>
       {/if}
 
-      {#if inTauri && !isWeb && tags}
+      {#if inTauri && !isWeb}
       <section>
         <h2 class="h15">Tags and content search</h2>
         <div class="card">
           <p class="dim t12">A small image model (CLIP) runs on this computer to describe each picture in plain words, like “beach” or “dog”, and to find pictures by what is in them. Nothing is uploaded.</p>
-          {#if !tags.installed}
-            <p class="t13" style="margin:10px 0 0">The model is not installed yet. It is a one-time download of about 155 MB from huggingface.co.</p>
-            <div class="fx g8" style="margin-top:12px"><button class="btn pri" disabled={tagsBusy} onclick={() => tagsDo(tagsInstall)}>Download model</button></div>
-          {:else}
-            <p class="t13" style="margin:10px 0 0">{tags.embedded.toLocaleString('en')} of {tags.total.toLocaleString('en')} pictures looked at.</p>
-            <label class="fx ai g8 t13" style="margin-top:10px"><input type="checkbox" checked={tags.auto} onchange={(e) => tagsDo(async () => { await tagsSetAuto(e.currentTarget.checked); await loadTags(); })} /> Look at new pictures after each import</label>
-            <div class="fx g8" style="margin-top:12px"><button class="btn" disabled={tagsBusy || tags.embedded >= tags.total} onclick={() => tagsDo(tagsScan)}>{tags.embedded ? 'Continue tagging' : 'Start tagging'}</button></div>
-          {/if}
-          {#if tagsErr}<p class="err-t t12" style="margin:8px 0 0">{tagsErr}</p>{/if}
+          <div style="margin:10px 0"><TagModel /></div>
         </div>
       </section>
       {/if}

@@ -18,6 +18,7 @@ The first release: a photo and video archive that lives on your own computer.
 - **WhatsApp chats:** photos are matched to the chat and sender, using your own encrypted backup and key. The key is kept in the system keychain or in 1Password.
 - **Find things:** by date, place, trip, person, chat, tag and album. Faces and tags are worked out on your computer.
 - **Backups:** a daily copy of the database, and a way back from it, or from the files alone.
+- **Search by content (optional):** download a small image model from the setup guide or Settings, and search for things like "beach" or "birthday cake". It runs on your computer.
 - **Setup guide** with test buttons for the phone, the WhatsApp backup and the key.
 - **Updates:** the app looks for new versions and installs them when you say so. Before a new version changes the database, a copy is kept.
 

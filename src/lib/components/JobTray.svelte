@@ -10,7 +10,7 @@
       <div class="fx jb ai"><span class="err-t">Import failed</span><button class="btn ghost sm" onclick={() => jobs.dismiss()}>Dismiss</button></div>
       <div class="dim t12">{jobs.error}</div>
     {:else if j?.state === 'running'}
-      <div class="fx jb ai"><span class="fx ai g8"><span class="spin"></span>{j.kind === 'face_scan' ? 'Looking for faces' : j.kind === 'dup_scan' ? 'Looking for duplicates' : j.kind === 'device_sync' ? 'Copying from phone' : j.kind === 'restore' ? (j.total ? 'Reading your photos' : 'Restoring your library') : j.kind === 'export' ? 'Making a zip' : j.kind === 'tag_scan' ? 'Tagging photos' : j.kind === 'tags_install' ? 'Downloading the tagging model' : j.kind === 'health_check' ? 'Checking your originals' : j.kind === 'takeout_import' ? 'Importing Google Photos' : 'Importing'}{#if j.total || j.kind !== 'restore'} {n(j.done)} of {n(j.total)}{:else}…{/if}</span><button class="btn ghost sm" onclick={() => jobs.cancel()}>{j.kind === 'face_scan' || j.kind === 'restore' ? 'Stop' : 'Cancel'}</button></div>
+      <div class="fx jb ai"><span class="fx ai g8"><span class="spin"></span>{j.kind === 'face_scan' ? 'Looking for faces' : j.kind === 'dup_scan' ? 'Looking for duplicates' : j.kind === 'device_sync' ? 'Copying from phone' : j.kind === 'restore' ? (j.total ? 'Reading your photos' : 'Restoring your library') : j.kind === 'export' ? 'Making a zip' : j.kind === 'tag_scan' ? 'Tagging photos' : j.kind === 'tags_install' ? 'Downloading the tagging model' : j.kind === 'health_check' ? 'Checking your originals' : j.kind === 'takeout_import' ? 'Importing Google Photos' : 'Importing'}{#if j.total || j.kind !== 'restore'} {n(j.done)} of {n(j.total)}{j.kind === 'tags_install' ? ' MB' : ''}{:else}…{/if}</span><button class="btn ghost sm" onclick={() => jobs.cancel()}>{j.kind === 'face_scan' || j.kind === 'restore' ? 'Stop' : 'Cancel'}</button></div>
       <div class="prog"><i style="width:{j.total ? (j.done / j.total) * 100 : 0}%"></i></div>
     {:else if j}
       {@const s = j.summary}
@@ -24,6 +24,8 @@
         <div class="dim t12">{s.groups ? `${n(s.groups)} ${s.groups === 1 ? 'group' : 'groups'} to review` : 'No duplicates found'}{#if s.groups} · <a href="/duplicates" class="acc">Review</a>{/if}</div>
       {:else if s && j.kind === 'tag_scan'}
         <div class="dim t12">{n(s.tagged)} {s.tagged === 1 ? 'picture' : 'pictures'} looked at{#if s.failed} · {n(s.failed)} couldn't be read{/if}</div>
+      {:else if s && j.kind === 'tags_install'}
+        {#if j.state === 'done'}<div class="dim t12">Next: <a href="/welcome?step=find" class="acc">look at your pictures</a></div>{/if}
       {:else if s && j.kind === 'health_check'}
         <div class="dim t12">{s.missing + s.changed + s.unreadable ? `${n(s.missing + s.changed + s.unreadable)} to look at` : `All ${n(s.checked)} originals are intact`} · <a href="/settings" class="acc">Details</a></div>
       {:else if s && j.kind === 'restore'}

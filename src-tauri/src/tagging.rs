@@ -150,29 +150,114 @@ pub fn status(conn: &Connection, data_dir: &Path) -> Result<Status> {
     })
 }
 
-/// Download the three model files with curl (present on macOS, Linux and current Windows). Only runs when the user clicks Install.
+/// One exact revision of the model, so the sizes and checksums below always belong to what is served.
+const BASE: &str = "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/6b7c523703ae26e39be4b03774966f8571c7f523/";
+/// (address, size, SHA-256), in the order of `clip::FILES`.
+const REMOTE: [(&str, u64, &str); 3] = [
+    ("onnx/vision_model_int8.onnx", 88_648_877, "0ab0c1b3ace708e539633af1744d5a95247fe4e14d3e08ff197ef82a6cb9bd93"),
+    ("onnx/text_model_int8.onnx", 64_070_791, "18845f2ccc35223bb7fec403383a131154b11ac0918df25cf51986df5efd3a21"),
+    ("tokenizer.json", 2_224_119, "f7f3b7af117d467b58374797691a6438d3e6b9e9cef800dfd5dced7f697a90cd"),
+];
+const MB: u64 = 1_000_000;
+
+/// Download the model files. Only runs when the user asks. Progress is in megabytes. True when it was cancelled.
 pub fn install(data_dir: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(usize, usize)) -> Result<bool> {
-    const BASE: &str = "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/";
-    const REMOTE: [&str; 3] = ["onnx/vision_model_int8.onnx", "onnx/text_model_int8.onnx", "tokenizer.json"];
     let dir = clip::model_dir(data_dir);
     std::fs::create_dir_all(&dir)?;
-    for (i, (remote, local)) in REMOTE.iter().zip(clip::FILES).enumerate() {
-        if cancel.load(Ordering::Relaxed) { return Ok(true); }
-        progress(i, 3);
+    let total = (REMOTE.iter().map(|r| r.1).sum::<u64>() / MB) as usize;
+    let (mut before, mut shown) = (0, usize::MAX);
+    for ((remote, size, sha), local) in REMOTE.iter().zip(clip::FILES) {
         let dest = dir.join(local);
-        if dest.is_file() { continue; }
-        let part = dir.join(format!("{local}.part"));
-        let st = std::process::Command::new("curl").args(["-sSL", "--fail", "-o"]).arg(&part).arg(format!("{BASE}{remote}")).status().context("could not run curl")?;
-        if !st.success() { let _ = std::fs::remove_file(&part); anyhow::bail!("Downloading {local} failed. Check the internet connection."); }
-        std::fs::rename(&part, &dest)?;
+        if !dest.is_file() {
+            let mut step = |got: u64| {
+                let mb = ((before + got) / MB) as usize;
+                if mb != shown { shown = mb; progress(mb.min(total), total); }
+            };
+            if !fetch(&format!("{BASE}{remote}"), *size, sha, &dest, cancel, &mut step)? { return Ok(true); }
+        }
+        before += size;
     }
-    progress(3, 3);
+    progress(total, total);
     Ok(false)
+}
+
+/// Download one file and put it in place only when it is whole and exactly the expected one. False when cancelled.
+fn fetch(url: &str, size: u64, sha: &str, dest: &Path, cancel: &AtomicBool, step: &mut dyn FnMut(u64)) -> Result<bool> {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    #[allow(deprecated)] // for lacking post-quantum key exchange; the updater uses this one too, and the checksum guards the file
+    let _ = rustls::crypto::ring::default_provider().install_default(); // already set is fine
+    let part = dest.with_extension("part");
+    let mut out = std::fs::File::create(&part)?;
+    let mut hash = Sha256::new();
+    let done: Result<bool> = tauri::async_runtime::block_on(async {
+        let wait = std::time::Duration::from_secs(30); // without an answer or new data, not for the whole file
+        let client = reqwest::Client::builder().connect_timeout(wait).read_timeout(wait).build()?;
+        let offline = "The download stopped. Check the internet connection and try again.";
+        let mut res = client.get(url).send().await.and_then(|r| r.error_for_status()).context(offline)?;
+        let mut got = 0;
+        loop {
+            step(got);
+            if cancel.load(Ordering::Relaxed) { return Ok(false); }
+            let Some(chunk) = res.chunk().await.context(offline)? else { break };
+            got += chunk.len() as u64;
+            anyhow::ensure!(got <= size, "The downloaded file is not the expected one, so it was not kept.");
+            hash.update(&chunk);
+            out.write_all(&chunk).context("The model could not be saved. Is the disk full?")?;
+        }
+        let have: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        anyhow::ensure!(have == sha, "The downloaded file is not the expected one, so it was not kept.");
+        Ok(true)
+    });
+    drop(out);
+    if !matches!(done, Ok(true)) {
+        let _ = std::fs::remove_file(&part);
+        return done;
+    }
+    std::fs::rename(&part, dest)?;
+    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_download_is_kept_only_when_it_is_the_right_file() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/m", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let mut c = c.unwrap();
+                let _ = c.read(&mut [0; 2048]);
+                let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello");
+            }
+        });
+        let dir = tempfile::TempDir::new().unwrap();
+        let (dest, sha) = (dir.path().join("m.onnx"), "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824");
+        let files = || std::fs::read_dir(dir.path()).unwrap().count();
+        let (go, stop) = (AtomicBool::new(false), AtomicBool::new(true));
+        assert!(fetch(&url, 5, &"0".repeat(64), &dest, &go, &mut |_| {}).is_err(), "wrong checksum");
+        assert!(fetch(&url, 4, sha, &dest, &go, &mut |_| {}).is_err(), "longer than announced");
+        assert!(!fetch(&url, 5, sha, &dest, &stop, &mut |_| {}).unwrap(), "cancelled");
+        assert_eq!(files(), 0, "nothing half-finished stays");
+        let mut seen = 0;
+        assert!(fetch(&url, 5, sha, &dest, &go, &mut |n| seen = n).unwrap());
+        assert_eq!((std::fs::read(&dest).unwrap().as_slice(), seen, files()), (&b"hello"[..], 5, 1));
+    }
+
+    /// The real download, about 155 MB: `cargo test real_model_download -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_model_download() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut last = (0, 0);
+        assert!(!install(dir.path(), &AtomicBool::new(false), &mut |a, b| last = (a, b)).unwrap());
+        println!("{last:?}");
+        assert!(clip::installed(dir.path()) && last.0 == last.1);
+        Clip::load(&clip::model_dir(dir.path())).unwrap();
+    }
 
     #[test]
     fn words_map_to_tags() {

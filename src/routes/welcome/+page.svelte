@@ -2,6 +2,7 @@
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import Icon from '#lib/components/Icon.svelte';
+  import TagModel from '#lib/components/TagModel.svelte';
   import KeySetup from '#lib/components/KeySetup.svelte';
   import { mockDeviceTest, mockFindBackup } from '#lib/mock/devices';
   import { devices } from '#lib/devices.svelte';
@@ -13,7 +14,8 @@
     { id: 'phone', name: 'Phone' },
     { id: 'key', name: 'WhatsApp key' },
     { id: 'store', name: 'Keep the key' },
-    { id: 'sync', name: 'First sync' }
+    { id: 'sync', name: 'First sync' },
+    { id: 'find', name: 'Find pictures' }
   ] as const;
   // The step is in the address, so other pages can link to one and Back works.
   const at = $derived(Math.max(0, steps.findIndex((s) => s.id === page.url.searchParams.get('step'))));
@@ -81,7 +83,7 @@
           <button class="way" disabled={!inTauri || isWeb} onclick={async () => { await leave('/'); void jobs.importFolder(); }}><Icon name="grid" size="xl" /><b>A folder on this computer</b><span class="dim t12">Any photos and videos: from a camera, an old computer, a disk or a download. Subfolders are included, and the originals stay where they are.</span></button>
           <button class="way" onclick={() => leave('/devices')}><Icon name="map" size="xl" /><b>Google Photos</b><span class="dim t12">From a Google Takeout export.</span></button>
         </div>
-        <p class="dim t12">You can do all of them, in any order, and come back to this guide from Settings.</p>
+        <p class="dim t12">You can do all of them, in any order, and come back to this guide from Settings. To search photos by what is in them, <button class="lnk" onclick={() => go(5)}>add the search model</button>.</p>
 
       {:else if step === 'phone'}
         <h2>Connect the phone</h2>
@@ -186,6 +188,14 @@
           <div class="note">The key belongs to a phone, and none is set up yet. <button class="lnk" onclick={() => go(1)}>Connect the phone first</button>.</div>
         {/if}
         <details><summary>Getting the key from the phone to this computer</summary><p class="dim">Easiest through a password manager that runs on both. Typing it works too: you are told how many characters are in, and which cannot be right. Avoid sending it to yourself in a chat or by email.</p></details>
+
+      {:else if step === 'find'}
+        <h2>Find pictures by what is in them</h2>
+        <p>Optional. A small image model (CLIP) tags each picture in plain words, like “beach” or “dog”, and lets you search for things such as “birthday cake”. It runs on this computer; no photo is uploaded.</p>
+        <div class="card pad"><TagModel /></div>
+        <p class="dim t12">Looking at a large library takes a while the first time. You can stop it and carry on later, here or in Settings.</p>
+        <h3>People</h3>
+        <p>Finding faces needs no download. <button class="lnk" onclick={() => leave('/people')}>Open People</button> and choose <b>Scan for faces</b> when you want it.</p>
 
       {:else}
         <h2>First sync</h2>
