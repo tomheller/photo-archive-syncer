@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.0-beta.3 (2026-12-28)
+
+### Changes
+
+- **Licenses:** Settings lists the licenses of everything the app contains
+- Add the MIT license
+
 ## v0.2.0-beta.2 (2026-12-28)
 
 ### Changes
