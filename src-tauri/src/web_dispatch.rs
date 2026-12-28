@@ -18,6 +18,7 @@ pub async fn dispatch(app: &AppHandle, name: &str, args: Value) -> Result<Value,
         "library_info" => ser(commands::library_info(app.state())),
         "settings_overview" => ser(commands::settings_overview(app.state())),
         "backup_now" => ser(commands::backup_now(app.state())),
+        "restore_options" => ser(commands::restore_options(app.state())),
         "get_sections" => {
             #[derive(serde::Deserialize)]
             #[serde(rename_all = "camelCase")]

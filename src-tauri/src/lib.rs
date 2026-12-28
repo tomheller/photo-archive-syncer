@@ -23,6 +23,7 @@ mod ingest;
 mod meta;
 mod playback;
 mod query;
+mod restore;
 mod secrets;
 mod takeout;
 mod thumbs;
@@ -178,6 +179,8 @@ pub fn run() {
             commands::chats_resolve,
             commands::settings_overview,
             commands::backup_now,
+            commands::restore_options,
+            commands::restore_start,
             commands::chats_resolve_backup,
             commands::wa_key_get,
             commands::wa_key_set,

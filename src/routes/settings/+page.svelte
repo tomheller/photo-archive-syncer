@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import Icon from '#lib/components/Icon.svelte';
   import { ui } from '#lib/ui.svelte';
   import { jobs } from '#lib/jobs.svelte';
@@ -8,8 +8,8 @@
   import { people } from '#lib/people.svelte';
   import type { FaceStats } from '#lib/api';
   import { fmtBytes } from '#lib/format';
-  import { tagsStatus, tagsSetAuto, tagsInstall, tagsScan, type TagsStatus, healthCheck, healthReport, type HealthReport, inTauri, isWeb, webStatus, webSet, type WebStatus, settingsOverview, backupNow, setLibrary, pickFolder, removedCount, removedAllow, type SettingsOverview } from '#lib/api';
-  import { mockSettings, mockBackup } from '#lib/mock/settings';
+  import { tagsStatus, tagsSetAuto, tagsInstall, tagsScan, type TagsStatus, healthCheck, healthReport, type HealthReport, inTauri, isWeb, webStatus, webSet, type WebStatus, settingsOverview, backupNow, setLibrary, pickFolder, removedCount, removedAllow, restoreOptions, restoreStart, type RestoreOptions, type SettingsOverview } from '#lib/api';
+  import { mockSettings, mockBackup, mockRestoreOptions } from '#lib/mock/settings';
 
   let o = $state<SettingsOverview | null>(null);
   let busy = $state(false);
@@ -39,7 +39,7 @@
   const ranHealth = $derived(jobs.current?.kind === 'health_check' && jobs.current.state === 'done');
   $effect(() => { if (ranHealth) void loadHealth(); });
   const problems = $derived(health ? health.missing + health.changed + health.unreadable : 0);
-  onMount(() => { void loadTags(); void loadHealth(); void loadRemoved(); void load(); void loadFaces(); void loadWeb(); });
+  onMount(() => { void loadTags(); void loadHealth(); void loadRemoved(); void loadRestore(); void load().then(async () => { await tick(); if (location.hash) document.querySelector(location.hash)?.scrollIntoView(); }); void loadFaces(); void loadWeb(); });
   async function opt(key: 'auto' | 'paused') {
     if (!fs) return;
     const v = !fs[key];
@@ -55,10 +55,24 @@
 
   async function backup() {
     busy = true;
-    try { await (inTauri ? backupNow() : mockBackup()); toasts.show('Backed up. Favorites, trips and chats were also exported as plain text.'); await load(); }
+    try { await (inTauri ? backupNow() : mockBackup()); toasts.show('Backed up. Favorites, trips and chats were also exported as plain text.'); await load(); await loadRestore(); }
     catch (e) { toasts.show(String(e instanceof Error ? e.message : e)); }
     busy = false;
   }
+  // ---- restore ----
+  let ro = $state<RestoreOptions | null>(null);
+  let asking = $state<{ name: string | null; at?: number } | null>(null);
+  const running = $derived(jobs.current?.state === 'running');
+  const loadRestore = async () => { ro = isWeb ? null : inTauri ? await restoreOptions() : mockRestoreOptions(); };
+  async function restore() {
+    const a = asking;
+    asking = null;
+    if (!a) return;
+    if (!inTauri) { toasts.show('Restoring only works in the app.'); return; }
+    try { await restoreStart(a.name); } catch (e) { toasts.show(String(e instanceof Error ? e.message : e)); }
+  }
+  // Everything on this page may be different after a restore.
+  $effect(() => { if (jobs.revision && (jobs.restored || jobs.current?.kind === 'restore')) { void load(); void loadRestore(); void loadRemoved(); void loadFaces(); void loadTags(); } });
   let removed = $state(0);
   const loadRemoved = async () => { if (inTauri) removed = await removedCount(); };
   async function allowRemoved() {
@@ -68,7 +82,7 @@
   async function changeLibrary() {
     const p = await pickFolder();
     if (!p) return;
-    try { await setLibrary(p); toasts.show('The library is now in the new folder.'); await load(); }
+    try { await setLibrary(p); toasts.show('The library is now in the new folder.'); await load(); await loadRestore(); }
     catch (e) { toasts.show(String(e instanceof Error ? e.message : e)); }
   }
 </script>
@@ -90,14 +104,31 @@
       </section>
 
       <section>
-        <h2 class="h15">Backups</h2>
+        <h2 class="h15" id="backups">Backups</h2>
         <div class="card">
+          {#if jobs.restored}
+            {@const r = jobs.restored}
+            <p class="t13"><b>Library restored.</b>
+              {r.added.toLocaleString('en')} {r.added === 1 ? 'photo or video was' : 'photos and videos were'} added from your files.
+              {#if r.dropped}{r.dropped.toLocaleString('en')} deleted {r.dropped === 1 ? 'item was' : 'items were'} left out.{/if}
+              {#if r.missing}{r.missing.toLocaleString('en')} {r.missing === 1 ? 'original is' : 'originals are'} missing from the library folder; “Library health” below can list {r.missing === 1 ? 'it' : 'them'}.{/if}
+              {#if r.failed}{r.failed.toLocaleString('en')} {r.failed === 1 ? 'file' : 'files'} couldn't be read{r.errors.length ? `: ${r.errors.slice(0, 3).join('; ')}` : ''}.{/if}
+              {#if r.peopleWaiting}Names of {r.peopleWaiting.toLocaleString('en')} {r.peopleWaiting === 1 ? 'person' : 'people'} return with the next face scan.{/if}
+              {#if r.savedAs}The library as it was before is kept as <code>{r.savedAs}</code>.{/if}
+            </p>
+          {/if}
+          {#if ro?.damaged}<p class="t13">The app's database was damaged, so it was put aside as <code>{ro.damaged}</code> and the app started with an empty one. Your photos are still in the library folder. Restore a backup below to get everything else back.</p>{/if}
+          {#if ro?.unfinished}
+            <div class="row"><span>A restore was stopped before it finished.</span><button class="btn sm pri" disabled={running} onclick={() => { asking = { name: null }; void restore(); }}>Continue</button></div>
+          {:else if ro?.canRebuild}
+            <div class="row"><span>{ro.backups.length ? 'If none of the backups below works, the library can also be rebuilt from your files.' : 'Your photos are here, but the library is empty and there is no backup. It can be rebuilt from your files.'}</span><button class="btn sm" class:pri={!ro.backups.length} disabled={running} onclick={() => (asking = { name: null })}>Rebuild from files…</button></div>
+          {/if}
           <div class="row">
-            <span class="dim">A copy of the database is made automatically once a day, and the last 7 are kept in <code>backups/</code> inside the library. Favorites, trips and chat choices are also written as plain text to <code>sidecar/</code>.</span>
-            <button class="btn sm pri" disabled={busy} onclick={backup}>{busy ? 'Backing up…' : 'Back up now'}</button>
+            <span class="dim">A copy of the database is made automatically once a day, and the last 7 are kept in <code>backups/</code> inside the library. Favorites, albums, trips, chats, dates and names are also written as plain text to <code>sidecar/</code>.</span>
+            <button class="btn sm pri" disabled={busy || !o.items} onclick={backup}>{busy ? 'Backing up…' : 'Back up now'}</button>
           </div>
           {#each o.backups as b (b.name)}
-            <div class="row t12"><span>{b.name}</span><span class="dim">{when(b.createdAt)} · {fmtBytes(b.size)}</span></div>
+            <div class="row t12"><span>{b.name}</span><span class="fx ai g8"><span class="dim">{when(b.createdAt)} · {fmtBytes(b.size)}</span>{#if !isWeb}<button class="btn sm" disabled={running} aria-label="Restore the backup from {when(b.createdAt)}" onclick={() => (asking = { name: b.name, at: b.createdAt })}>Restore…</button>{/if}</span></div>
           {:else}
             <p class="faint t12">No backups yet. The first one is made once the library has content.</p>
           {/each}
@@ -217,6 +248,12 @@
     {/if}
   </div>
 </div>
+
+{#if asking?.name}
+  <ConfirmDialog title="Go back to {when(asking.at ?? 0)}?" body="Favorites, albums, trips, chats, names, the trash and app settings return to how they were then. What you changed since is undone. Photos imported since are kept, and no photo file is changed or deleted. {ro?.items ? 'Your library as it is now is backed up first, so you can go back.' : ''}" confirmLabel="Restore this backup" onconfirm={restore} oncancel={() => (asking = null)} />
+{:else if asking}
+  <ConfirmDialog title="Rebuild the library from your files?" body="Every photo and video in the library folder is read again, which can take a while. Favorites, albums, trips, chats and dates come back from the plain-text export if there is one; names return after the next face scan. No photo file is changed." confirmLabel="Rebuild" onconfirm={restore} oncancel={() => (asking = null)} />
+{/if}
 
 {#if confirmFaces}
   <ConfirmDialog title="Delete all face data?" body="This removes every found face, group and name from People. Your photos are not touched. You can scan again whenever you like." confirmLabel="Delete face data" danger onconfirm={wipeFaces} oncancel={() => (confirmFaces = false)} />

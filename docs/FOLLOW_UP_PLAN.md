@@ -64,7 +64,9 @@ The resolver (`whatsapp.rs`) reads a decrypted `msgstore.db`. Decrypting (1.1) a
 **Done:** Settings page (library location, backups, tool status, shortcuts, theme); first-run "three ways in" cards on an empty library; daily database snapshots (last 7, `<library>/backups/`) plus a plain-text export of favorites, trips, chats and phone owners (`<library>/sidecar/*.jsonl`); a `.deb` builds (8 MB, depends on webkit2gtk and gtk, recommends ffmpeg and adb).
 
 **Left out:**
-- **Restoring.** Snapshots and the sidecar export are written, but nothing reads them back. Needed: "Restore from backup" and "Rebuild from files" (rescan `originals/`, then re-apply favorites/trips/chats by content hash from `sidecar/`). Until then a restore is copying a snapshot over `library.db` by hand.
+- ~~Restoring.~~ Done (`restore.rs`): Settings → Backups → "Restore…" swaps a snapshot in (the current state is backed up first) and adds photos imported since; "Rebuild from files" re-reads `originals/` and re-applies `sidecar/` when there is no usable snapshot. A damaged database is put aside at startup instead of keeping the app from opening. Still open:
+  - Not carried by a rebuild: dismissed duplicate pairs, reviewed faces (names return after a face scan), phone "deleted before" paths (recognised by content instead).
+  - Restoring from a file outside the library's `backups/` folder; not yet tried on the real library.
 - Fresh-machine install test of the `.deb` (not installed anywhere yet), AppImage, signing and auto-update.
 - Bundling ffmpeg and adb inside the package (today they must be installed; the package only recommends them, and Settings shows what's missing).
 - Moving an existing library to a new folder from inside the app. Today: move the folder by hand, then choose it in Settings (a folder without the originals is refused, since every path is relative to it).

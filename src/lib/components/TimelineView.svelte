@@ -23,7 +23,7 @@
   import { chats } from '#lib/chats';
   import { people } from '#lib/people.svelte';
   import { cleanup } from '#lib/cleanup.svelte';
-  import { inTauri, isWeb, mediaClassSet, exportItems, albumGet, albumRename, albumDelete, albumAdd, albumRemove, albumSetCover, type Album, onThisDay, type Memory, type SearchChip, type Filter, type TripDetail, type ChatCard, type PersonDetail } from '#lib/api';
+  import { inTauri, isWeb, mediaClassSet, exportItems, albumGet, albumRename, albumDelete, albumAdd, albumRemove, albumSetCover, type Album, onThisDay, type Memory, type SearchChip, type Filter, type TripDetail, type ChatCard, type PersonDetail, restoreOptions } from '#lib/api';
 
   // One component serves Library, Favorites, Trash and a single Trip: they are the same grid under different filters (plan 6.2).
   let { mode, albumId, tripId, chatId, personId, cleanupKind, searchQuery = '', searchFilter, searchChips = [], onsearch, backHref = '/', backLabel = 'On this day' }: { mode: 'library' | 'favorites' | 'trash' | 'trip' | 'chat' | 'person' | 'cleanup' | 'search' | 'album'; albumId?: number; tripId?: number; chatId?: number; personId?: number; cleanupKind?: string; searchQuery?: string; searchFilter?: Filter; searchChips?: SearchChip[]; onsearch?: (q: string) => void; backHref?: string; backLabel?: string } = $props();
@@ -33,6 +33,14 @@
     if (mode !== 'library') return;
     if (!inTauri) { const y = new Date().getFullYear(); memories = [{ year: y - 1, count: 14, sample: [1, 2, 3, 4] }, { year: y - 3, count: 5, sample: [5, 6, 7, 8] }]; return; }
     void onThisDay().then((m) => (memories = m)).catch(() => {});
+  });
+  // An empty library in a folder that has backups or photos is most likely a lost one, not a new one.
+  let lost = $state(false);
+  $effect(() => {
+    if (mode !== 'library' || isWeb || !library.loaded || library.total > 0) { lost = false; return; }
+    void jobs.revision;
+    if (!inTauri) { lost = new URLSearchParams(location.search).has('restore'); return; }
+    void restoreOptions().then((r) => (lost = r.items === 0 && (r.backups.length > 0 || r.canRebuild) || !!r.unfinished)).catch(() => {});
   });
   const ago = (y: number) => { const d = new Date().getFullYear() - y; return d === 1 ? 'A year ago' : `${d} years ago`; };
   const cleanupView = $derived(mode === 'cleanup');
@@ -645,6 +653,7 @@
       <h2 class="h20">{emptyCopy.h}</h2>
       <p class="dim" style="margin:8px 0 16px">{emptyCopy.p}</p>
       {#if mode === 'library' && !ui.activeFilters}
+        {#if lost}<div class="banner" style="margin-bottom:16px;text-align:left"><b>Had a library here before?</b><span class="m">This folder still holds photos or backups from it.</span><a class="btn sm pri" href="/settings#backups">Restore it…</a></div>{/if}
         <!-- First run: the three ways in. -->
         <div class="start">
           <button class="startcard" onclick={() => jobs.importFolder()} disabled={!inTauri || isWeb}><Icon name="grid" size="xl" /><b>Import a folder</b><span class="dim t12">Photos and videos already on this computer. They are copied; the originals stay untouched.</span></button>

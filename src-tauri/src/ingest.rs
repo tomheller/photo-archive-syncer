@@ -434,7 +434,7 @@ fn place_file(library: &Path, staged: &Path, src: &Path, hex: &str, date: Resolv
     Ok(format!("{year}/{month}/{name}"))
 }
 
-fn hash_file(path: &Path) -> Result<[u8; 32]> {
+pub fn hash_file(path: &Path) -> Result<[u8; 32]> {
     let mut h = blake3::Hasher::new();
     h.update_reader(BufReader::with_capacity(1 << 20, File::open(path)?))?;
     Ok(*h.finalize().as_bytes())

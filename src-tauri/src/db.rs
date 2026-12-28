@@ -29,6 +29,39 @@ pub fn open_reader(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
+pub fn latest_version() -> i64 {
+    MIGRATIONS.len() as i64
+}
+
+/// The database file itself is broken (as opposed to busy, unreadable, or out of disk space).
+pub fn is_damaged(e: &anyhow::Error) -> bool {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    e.chain().filter_map(|c| c.downcast_ref::<rusqlite::Error>()).any(|r| matches!(r.sqlite_error_code(), Some(DatabaseCorrupt | NotADatabase)))
+}
+
+fn aside(path: &Path, act: impl Fn(&Path, &Path) -> std::io::Result<()>) -> Result<String> {
+    let name = format!("library-damaged-{}.db", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+    let dest = path.with_file_name(&name);
+    act(path, &dest)?;
+    for ext in ["-wal", "-shm"] {
+        let with = |p: &Path| std::path::PathBuf::from(format!("{}{ext}", p.display()));
+        if with(path).exists() {
+            act(&with(path), &with(&dest))?;
+        }
+    }
+    Ok(name)
+}
+
+/// Keep the raw files of a damaged database under another name. Returns that name.
+pub fn copy_aside(path: &Path) -> Result<String> {
+    aside(path, |a, b| std::fs::copy(a, b).map(|_| ()))
+}
+
+/// Move a damaged database out of the way, so the app can start with an empty one. Returns its new name.
+pub fn move_aside(path: &Path) -> Result<String> {
+    aside(path, |a, b| std::fs::rename(a, b))
+}
+
 fn configure(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;

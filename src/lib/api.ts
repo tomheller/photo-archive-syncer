@@ -79,7 +79,7 @@ export type ExportSummary = { files: number; bytes: number; missing: number; pat
 export type ScanSummary = { hashed: number; groups: number; exact: number; very: number; similar: number; reclaimableBytes: number; cancelled: boolean };
 export type JobEvent = {
   id: number; kind: 'import_folder' | 'dup_scan' | 'device_sync' | 'takeout_import' | string; state: 'running' | 'done' | 'failed' | 'cancelled';
-  done: number; total: number; summary: (Summary & ScanSummary & FaceScanSummary & ExportSummary & HealthReport & { tagged: number }) | null; error: string | null;
+  done: number; total: number; summary: (Summary & ScanSummary & FaceScanSummary & ExportSummary & HealthReport & RestoreSummary & { tagged: number }) | null; error: string | null;
 };
 
 export type TripCard = {
@@ -239,6 +239,11 @@ export type BackupInfo = { name: string; size: number; createdAt: number };
 export type BuildInfo = { version: string; commit: string; dirty: boolean; branch: string; builtAt: string; profile: string };
 export type SettingsOverview = { build: BuildInfo; version: string; libraryPath: string; dataDir: string; items: number; dbBytes: number; backups: BackupInfo[]; tools: ToolStatus[] };
 export const settingsOverview = () => invoke<SettingsOverview>('settings_overview');
+export type RestoreOptions = { items: number; backups: BackupInfo[]; canRebuild: boolean; unfinished: 'snapshot' | 'rebuild' | null; damaged: string | null };
+export type RestoreSummary = { mode: 'snapshot' | 'rebuild'; added: number; relinked: number; dropped: number; missing: number; failed: number; errors: string[]; savedAs: string | null; peopleWaiting: number; cancelled: boolean };
+export const restoreOptions = () => invoke<RestoreOptions>('restore_options');
+/** With a backup's name: go back to it. Without: continue a stopped restore, or rebuild an empty library from its files. */
+export const restoreStart = (name: string | null) => invoke<number>('restore_start', { name });
 export const backupNow = () => invoke<BackupInfo>('backup_now');
 export const setLibrary = (path: string) => invoke<void>('set_library', { path });
 export const libraryInfo = () => invoke<{ path: string; items: number }>('library_info');

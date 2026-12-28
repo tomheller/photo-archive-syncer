@@ -1,6 +1,6 @@
 //! Tauri commands, app state, job bookkeeping and the `thumb://` protocol.
 
-use crate::{backup, chats, crypt15, db, dedupe, devices, geo, ingest, query, secrets, takeout, thumbs, whatsapp};
+use crate::{backup, chats, crypt15, db, dedupe, devices, geo, ingest, query, restore, secrets, takeout, thumbs, whatsapp};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::io::Read as _;
@@ -20,17 +20,37 @@ pub struct AppState {
     pub running: Mutex<Option<(i64, Arc<AtomicBool>)>>,
 }
 
+/// Where the library is, noted next to the database, so a lost or damaged database does not also lose that.
+const LIBRARY_NOTE: &str = "library_path.txt";
+
 impl AppState {
     pub fn new(app_data: PathBuf) -> anyhow::Result<Self> {
         std::fs::create_dir_all(&app_data)?;
         let db_path = app_data.join("library.db");
-        let mut conn = db::open(&db_path)?;
-        conn.execute(
-            "UPDATE jobs SET state = 'interrupted', finished_at = strftime('%s','now') WHERE state IN ('queued','running')",
-            [],
-        )?;
+        let start = || -> anyhow::Result<Connection> {
+            let c = db::open(&db_path)?;
+            c.execute("UPDATE jobs SET state = 'interrupted', finished_at = strftime('%s','now') WHERE state IN ('queued','running')", [])?;
+            db::get_setting(&c, "library_path")?;
+            Ok(c)
+        };
+        let mut conn = match start() {
+            Err(e) if db::is_damaged(&e) => {
+                // Without this the app could not open at all, and so not offer to restore a backup either.
+                let name = db::move_aside(&db_path)?;
+                let c = start()?;
+                db::set_setting(&c, restore::DAMAGED, &name)?;
+                c
+            }
+            r => r?,
+        };
+        let noted = app_data.join(LIBRARY_NOTE);
         let library = match db::get_setting(&conn, "library_path")? {
             Some(p) => PathBuf::from(p),
+            None if std::fs::read_to_string(&noted).is_ok_and(|p| std::path::Path::new(p.trim()).is_dir()) => {
+                let p = std::fs::read_to_string(&noted)?.trim().to_string();
+                db::set_setting(&conn, "library_path", &p)?;
+                PathBuf::from(p)
+            }
             None => {
                 let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| app_data.clone());
                 let p = home.join("Pictures").join("PhotoArchive");
@@ -38,6 +58,7 @@ impl AppState {
                 p
             }
         };
+        let _ = std::fs::write(&noted, library.to_string_lossy().as_bytes());
         // No job can be running at startup, so anything in staging is left over from a run that was killed.
         let _ = std::fs::remove_dir_all(library.join(".staging"));
         // The UI promises "removed after 30 days"; enforce it at startup.
@@ -139,6 +160,12 @@ pub fn settings_overview(state: State<AppState>) -> CmdResult<SettingsOverview> 
 pub fn backup_now(state: State<AppState>) -> CmdResult<backup::BackupInfo> {
     let lib = state.library.lock().unwrap().clone();
     let conn = state.reader.lock().unwrap();
+    if restore::unfinished(&conn).is_some() {
+        return Err("A restore was stopped half-way. Continue it first, then back up.".into());
+    }
+    if conn.query_row("SELECT count(*) FROM assets", [], |r| r.get::<_, i64>(0)).map_err(err)? == 0 {
+        return Err("The library is empty, so there is nothing to back up.".into()); // it would replace the plain-text export with nothing
+    }
     let b = backup::snapshot(&conn, &lib).map_err(err)?;
     backup::export_sidecar(&conn, &lib).map_err(err)?;
     Ok(b)
@@ -156,8 +183,28 @@ pub fn set_library(path: String, state: State<AppState>) -> CmdResult<()> {
     }
     std::fs::create_dir_all(&p).map_err(err)?;
     db::set_setting(&state.reader.lock().unwrap(), "library_path", &path).map_err(err)?;
+    if let Some(d) = state.db_path.parent() { let _ = std::fs::write(d.join(LIBRARY_NOTE), path.as_bytes()); }
     *state.library.lock().unwrap() = p;
     Ok(())
+}
+
+/// What can be restored: the backups, and whether the library is empty while its folder still holds photos.
+#[tauri::command]
+pub fn restore_options(state: State<AppState>) -> CmdResult<restore::Options> {
+    let lib = state.library.lock().unwrap().clone();
+    restore::options(&state.reader.lock().unwrap(), &lib).map_err(err)
+}
+
+/// Go back to the named backup; without a name, continue a stopped restore or rebuild an empty library from its files.
+#[tauri::command]
+pub fn restore_start(name: Option<String>, app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
+    let data = state.db_path.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
+    let payload = serde_json::json!({ "name": name });
+    let work: Work = Box::new(move |conn, library, cancel, progress| {
+        let s = restore::run(conn, library, &data, name.as_deref(), cancel, progress)?;
+        Ok((with_trips(conn, serde_json::to_value(&s)?, s.cancelled), s.cancelled))
+    });
+    start_job(app, &state, "restore", payload, true, work)
 }
 
 #[tauri::command]
@@ -355,6 +402,7 @@ pub fn faces_delete_all(state: State<AppState>) -> CmdResult<()> {
     if state.running.lock().unwrap().is_some() {
         return Err("Wait for the running job to finish first.".into());
     }
+    restore::forget_people(&state.library.lock().unwrap());
     crate::faces::delete_all(&mut state.reader.lock().unwrap()).map_err(err)
 }
 
@@ -468,7 +516,10 @@ fn run_job(app: &AppHandle, conn: &mut Connection, progress_conn: &Connection, l
 
 fn face_scan_work() -> Work {
     Box::new(|conn, library, cancel, progress| {
-        let s = crate::faces::scan(conn, library, cancel, progress)?;
+        let mut s = crate::faces::scan(conn, library, cancel, progress)?;
+        if restore::name_people(conn, library)? > 0 {
+            s.people = crate::faces::stats(conn)?.people;
+        }
         Ok((serde_json::to_value(&s)?, s.cancelled))
     })
 }
@@ -1551,5 +1602,16 @@ mod tests {
         let r = no_panic(|| -> anyhow::Result<()> { panic!("bad pixel") });
         assert!(r.unwrap_err().to_string().contains("bad pixel"));
         assert_eq!(no_panic(|| Ok(3)).unwrap(), 3);
+    }
+
+    #[test]
+    fn a_damaged_database_does_not_keep_the_app_from_starting() {
+        let (data, lib) = (tempfile::TempDir::new().unwrap(), tempfile::TempDir::new().unwrap());
+        std::fs::write(data.path().join("library.db"), vec![0x5A; 8192]).unwrap();
+        std::fs::write(data.path().join(LIBRARY_NOTE), lib.path().to_string_lossy().as_bytes()).unwrap();
+        let st = AppState::new(data.path().to_path_buf()).unwrap();
+        assert_eq!(*st.library.lock().unwrap(), lib.path(), "still knows where the photos are");
+        let kept = restore::options(&st.reader.lock().unwrap(), lib.path()).unwrap().damaged.unwrap();
+        assert_eq!(std::fs::read(data.path().join(kept)).unwrap(), vec![0x5A; 8192], "put aside, not deleted");
     }
 }

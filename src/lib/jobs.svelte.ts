@@ -1,12 +1,14 @@
 import { devices } from '#lib/devices.svelte';
 import { takeout } from '#lib/takeout.svelte';
-import { inTauri, onJobProgress, importFolder, cancelJob, pickFolder, type JobEvent } from '#lib/api';
+import { inTauri, onJobProgress, importFolder, cancelJob, pickFolder, type JobEvent, type RestoreSummary } from '#lib/api';
 
 class Jobs {
   current = $state<JobEvent | null>(null);
   error = $state<string | null>(null);
   /** Bumped when an import finishes so views can refetch. */
   revision = $state(0);
+  /** How the last restore went. Kept, because the checks that follow it take over `current` at once. */
+  restored = $state<RestoreSummary | null>(null);
   private started = false;
 
   async init() {
@@ -15,6 +17,7 @@ class Jobs {
     await onJobProgress((e) => {
       // A final event (done/cancelled/failed) carries done=0; keep the last counts for display.
       this.current = e.state === 'running' ? e : { ...e, done: this.current?.done ?? 0, total: this.current?.total ?? 0 };
+      if (e.kind === 'restore') this.restored = e.state === 'done' ? e.summary : null;
       if (e.state !== 'running') this.revision++;
       devices.onJob(e);
       takeout.onJob(e);
