@@ -47,3 +47,12 @@ its library with `tauri dev`, so do not run both at once.
 
 `scripts/gate.sh` runs every check that CI runs. `scripts/release.sh X.Y.Z` cuts a release; read the
 [release checklist](docs/release-checklist.md) first.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
+
+The two face models in `src-tauri/models` come from [OpenCV Zoo](https://github.com/opencv/opencv_zoo) and keep their
+own licenses: [YuNet](https://github.com/opencv/opencv_zoo/blob/main/models/face_detection_yunet/LICENSE) is MIT
+(Copyright (c) 2020 Shiqi Yu), [SFace](https://github.com/opencv/opencv_zoo/blob/main/models/face_recognition_sface/LICENSE)
+is Apache 2.0.
