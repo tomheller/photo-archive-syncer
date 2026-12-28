@@ -5,6 +5,7 @@
   import { jobs } from '#lib/jobs.svelte';
   import { toasts } from '#lib/toasts.svelte';
   import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
+  import LicensesDialog from '#lib/components/LicensesDialog.svelte';
   import TagModel from '#lib/components/TagModel.svelte';
   import { updates, RELEASES } from '#lib/updates.svelte';
   import { features } from '#lib/features.svelte';
@@ -27,6 +28,7 @@
   async function copyUrl(u: string) { try { await navigator.clipboard.writeText(u); toasts.show('Address copied'); } catch { /* select it instead */ } }
   let fs = $state<FaceStats | null>(null);
   let confirmFaces = $state(false);
+  let licenses = $state(false);
   const loadFaces = async () => { fs = await people.stats(); };
   let health = $state<HealthReport | null>(null);
   let healthErr = $state('');
@@ -251,6 +253,7 @@
           <dt>Commit</dt><dd><code>{o.build.commit}</code>{#if o.build.dirty} <span title="Built with uncommitted changes">+ local changes</span>{/if}{#if o.build.branch} · {o.build.branch}{/if}</dd>
           <dt>Built</dt><dd>{new Date(o.build.builtAt).toLocaleString()} · {o.build.profile}</dd>
         </dl>
+        <button class="btn sm" style="margin-top:10px" onclick={() => (licenses = true)}>Licenses</button>
       </section>
     {/if}
   </div>
@@ -261,6 +264,8 @@
 {:else if asking}
   <ConfirmDialog title="Rebuild the library from your files?" body="Every photo and video in the library folder is read again, which can take a while. Favorites, albums, trips, chats and dates come back from the plain-text export if there is one; names return after the next face scan. No photo file is changed." confirmLabel="Rebuild" onconfirm={restore} oncancel={() => (asking = null)} />
 {/if}
+
+{#if licenses}<LicensesDialog onclose={() => (licenses = false)} />{/if}
 
 {#if confirmFaces}
   <ConfirmDialog title="Delete all face data?" body="This removes every found face, group and name from People. Your photos are not touched. You can scan again whenever you like." confirmLabel="Delete face data" danger onconfirm={wipeFaces} oncancel={() => (confirmFaces = false)} />

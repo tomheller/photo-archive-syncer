@@ -52,7 +52,6 @@ its library with `tauri dev`, so do not run both at once.
 
 MIT, see [LICENSE](LICENSE).
 
-The two face models in `src-tauri/models` come from [OpenCV Zoo](https://github.com/opencv/opencv_zoo) and keep their
-own licenses: [YuNet](https://github.com/opencv/opencv_zoo/blob/main/models/face_detection_yunet/LICENSE) is MIT
-(Copyright (c) 2020 Shiqi Yu), [SFace](https://github.com/opencv/opencv_zoo/blob/main/models/face_recognition_sface/LICENSE)
-is Apache 2.0.
+The app also contains work by others, such as two face models from [OpenCV Zoo](https://github.com/opencv/opencv_zoo),
+under their own licenses. They are listed in [THIRD-PARTY-NOTICES.txt](static/THIRD-PARTY-NOTICES.txt), and in the app
+under **Settings > Licenses**. After changing a dependency, run `python3 scripts/gen_notices.py`.

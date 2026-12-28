@@ -11,6 +11,10 @@ node scripts/set-version.mjs --check
 python3 scripts/gen_web_dispatch.py
 git diff --exit-code --stat -- src-tauri/src/web_dispatch.rs || { echo "web_dispatch.rs was stale: commit the regenerated file" >&2; exit 1; }
 
+# The license notices are generated from the dependencies; a stale file would leave out what a new one requires.
+python3 scripts/gen_notices.py
+git diff --exit-code --stat -- static/THIRD-PARTY-NOTICES.txt || { echo "THIRD-PARTY-NOTICES.txt was stale: commit the regenerated file" >&2; exit 1; }
+
 npm run check
 npm test
 npm run build
