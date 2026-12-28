@@ -55,6 +55,7 @@
 <header class="top">
   <div class="ttl"><h1 class="h20">Devices</h1><span class="dim t12">Syncing is manual. Plugging in a phone never starts anything.</span></div>
   <div class="grow"></div>
+  <a class="btn ghost" href="/welcome?step=phone">Setup guide</a>
   {#if syncable.length > 1}
     <button class="btn" disabled={devices.syncing} onclick={() => devices.syncAll(syncable.map((d) => d.sourceId!))}>Sync all phones</button>
   {/if}
@@ -78,6 +79,7 @@
       <div class="page-in" style="max-width:520px;margin:10vh auto;text-align:center">
         <h2 class="h20">No phone connected</h2>
         <p class="dim" style="margin:8px 0 14px">Plug in the phone with a USB cable, unlock it and choose <b>File transfer</b> for USB. That is enough. With Developer options and USB debugging turned on, syncing is faster and also reaches the SD card.</p>
+        <p style="margin:0 0 14px"><a class="btn" href="/welcome?step=phone">Show me how</a></p>
         <p class="dim t12">Your files are only read. Nothing on the phone is changed or deleted.</p>
       </div>
     {/if}

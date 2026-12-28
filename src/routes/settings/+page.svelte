@@ -230,7 +230,8 @@
         <h2 class="h15">Elsewhere</h2>
         <div class="card">
           <div class="row"><span>Trips: how far from home and how long a gap</span><a class="btn sm" href="/trips">Open Trips</a></div>
-          <div class="row"><span>WhatsApp: backup key (1Password) and chat matching</span><a class="btn sm" href="/chats">Open Chats</a></div>
+          <div class="row"><span>Setup guide: USB debugging, WhatsApp backup key, first sync</span><a class="btn sm" href="/welcome">Open guide</a></div>
+          <div class="row"><span>WhatsApp: backup key and chat matching</span><a class="btn sm" href="/chats">Open Chats</a></div>
           <div class="row"><span>Phones: owners, folders to sync</span><a class="btn sm" href="/devices">Open Devices</a></div>
         </div>
       </section>

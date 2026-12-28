@@ -26,6 +26,8 @@ pub async fn dispatch(app: &AppHandle, name: &str, args: Value) -> Result<Value,
             let a: A = de(args)?;
             ser(commands::features_set(a.key, a.on, app.state()))
         }
+        "onboarding_get" => ser(commands::onboarding_get(app.state())),
+        "onboarding_done" => ser(commands::onboarding_done(app.state())),
         "restore_options" => ser(commands::restore_options(app.state())),
         "get_sections" => {
             #[derive(serde::Deserialize)]
@@ -243,6 +245,20 @@ pub async fn dispatch(app: &AppHandle, name: &str, args: Value) -> Result<Value,
             struct A { id: i64, roots: Vec<devices::Root> }
             let a: A = de(args)?;
             ser(commands::device_set_roots(a.id, a.roots, app.state()))
+        }
+        "device_test" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A { id: i64 }
+            let a: A = de(args)?;
+            ser(commands::device_test(a.id, app.state()).await)
+        }
+        "device_find_wa_backup" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A { id: i64 }
+            let a: A = de(args)?;
+            ser(commands::device_find_wa_backup(a.id, app.state()).await)
         }
         "device_fetch_wa_db" => {
             #[derive(serde::Deserialize)]

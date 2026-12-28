@@ -8,7 +8,7 @@ root = pathlib.Path(__file__).resolve().parent.parent / 'src-tauri' / 'src'
 src = (root / 'commands.rs').read_text()
 # Commands that take a path on the computer running the app, touch secrets, or replace the whole library: never reachable from the network.
 DENY = {'restore_start', 'export_zip', 'calendar_export', 'set_library', 'import_folder', 'takeout_set_inbox', 'chats_resolve', 'chats_resolve_backup',
-        'wa_key_get', 'wa_key_set', 'wa_key_forget', 'wa_key_test'}
+        'wa_key_get', 'wa_key_set', 'wa_key_forget', 'wa_key_test', 'wa_key_save', 'wa_key_verify', 'wa_key_try'}
 
 def split_params(s):
     out, depth, cur = [], 0, ''

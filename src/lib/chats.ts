@@ -16,6 +16,9 @@ export const chats = {
   resolve: (sourceId: number | null, backupPath: string, contactsPath: string | null) => (inTauri ? api.chatsResolveBackup(sourceId, backupPath, contactsPath) : mock.mockResolve()),
   keyGet: (sourceId: number | null) => (inTauri ? api.waKeyGet(sourceId) : mock.mockKeyGet(sourceId)),
   keySet: (sourceId: number | null, reference: string, remember: boolean) => (inTauri ? api.waKeySet(sourceId, reference, remember) : mock.mockKeySet(sourceId, reference, remember)),
+  keySave: (sourceId: number | null, key: string, keep: boolean) => (inTauri ? api.waKeySave(sourceId, key, keep) : mock.mockKeySave(sourceId, keep)),
+  keyTry: (sourceId: number | null, k: { key?: string; reference?: string }) => (inTauri ? api.waKeyTry(sourceId, k) : sourceId === null ? mock.mockKeyVerify(0) : k.reference ? mock.mockKeyTest(k.reference) : mock.mockKeyVerify(sourceId)),
+  keyVerify: (sourceId: number) => (inTauri ? api.waKeyVerify(sourceId) : mock.mockKeyVerify(sourceId)),
   keyForget: (sourceId: number | null) => (inTauri ? api.waKeyForget(sourceId) : mock.mockKeyForget(sourceId)),
   keyTest: (sourceId: number | null, reference: string) => (inTauri ? api.waKeyTest(sourceId, reference) : mock.mockKeyTest(reference))
 };

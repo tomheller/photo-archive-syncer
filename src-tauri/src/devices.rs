@@ -473,7 +473,8 @@ pub fn read_wa_db_report(library: &Path, source_id: i64) -> Option<WaDbReport> {
 
 /// Pull the newest WhatsApp backup file (`msgstore.db.crypt15`) from the phone, unless the copy we have is already current.
 /// Never fails the sync: a phone without WhatsApp, or without backups, simply has none.
-pub fn fetch_wa_database(dev: &dyn DeviceConnector, library: &Path, source_id: i64) -> Result<Option<WaDbReport>> {
+/// The newest full WhatsApp backup on the phone.
+fn newest_wa_backup(dev: &dyn DeviceConnector) -> Option<RemoteFile> {
     let mut best: Option<RemoteFile> = None;
     for d in WA_DB_DIRS {
         if let Some(files) = dev.list_files(d).ok().flatten() {
@@ -484,7 +485,59 @@ pub fn fetch_wa_database(dev: &dyn DeviceConnector, library: &Path, source_id: i
             }
         }
     }
-    let Some(f) = best else { return Ok(None) };
+    best
+}
+
+/// What the setup guide's test says about WhatsApp's backup, without copying it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaBackupFound {
+    pub name: String,
+    pub modified: i64,
+    pub size: u64,
+    /// End-to-end encrypted (crypt15). Older formats are locked with a key only WhatsApp has.
+    pub end_to_end: bool,
+}
+pub fn find_wa_backup(dev: &dyn DeviceConnector) -> Option<WaBackupFound> {
+    newest_wa_backup(dev).map(|f| {
+        let name = f.path.rsplit('/').next().unwrap_or("").to_string();
+        WaBackupFound { end_to_end: name.to_ascii_lowercase().ends_with(".crypt15"), name, modified: f.mtime, size: f.size }
+    })
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneTest {
+    pub roots: Vec<RootResult>,
+    /// One file really came across and arrived whole. None when the folders hold no files.
+    pub read: Option<bool>,
+}
+/// Look into the chosen folders and copy one small file to a temporary place: everything a sync needs, without a sync.
+pub fn test_phone(roots: &[Root], dev: &dyn DeviceConnector) -> Result<PhoneTest> {
+    let (mut out, mut smallest) = (vec![], None::<RemoteFile>);
+    for r in roots.iter().filter(|r| r.enabled) {
+        let files = dev.list_files(&r.path)?;
+        out.push(RootResult { label: r.label.clone(), path: r.path.clone(), files: files.as_ref().map_or(0, Vec::len), missing: files.is_none() });
+        smallest = files.into_iter().flatten().chain(smallest).filter(|f| f.size > 0).min_by_key(|f| f.size);
+    }
+    let read = match smallest {
+        None => None,
+        Some(f) => {
+            let dir = tempfile::tempdir()?;
+            let to = dir.path().join("test");
+            dev.pull(&f.path, &to)?;
+            Some(std::fs::metadata(&to)?.len() == f.size)
+        }
+    };
+    Ok(PhoneTest { roots: out, read })
+}
+pub fn roots_of(conn: &Connection, source_id: i64) -> Result<Vec<Root>> {
+    let cfg: Option<String> = conn.query_row("SELECT config_json FROM sources WHERE id = ?1 AND kind = 'phone'", [source_id], |r| r.get(0))?;
+    Ok(cfg.and_then(|c| serde_json::from_str::<Profile>(&c).ok()).unwrap_or_default().roots)
+}
+
+pub fn fetch_wa_database(dev: &dyn DeviceConnector, library: &Path, source_id: i64) -> Result<Option<WaDbReport>> {
+    let Some(f) = newest_wa_backup(dev) else { return Ok(None) };
     let name = f.path.rsplit('/').next().unwrap_or("msgstore.db.crypt15").to_string();
     if let Some(have) = read_wa_db_report(library, source_id).filter(|r| r.name == name && r.remote_mtime == f.mtime && r.size == f.size) {
         return Ok(Some(WaDbReport { pulled: false, ..have }));
@@ -674,6 +727,25 @@ mod tests {
         let merged = merge_found(unauth, m.clone());
         assert_eq!((merged.len(), merged[0].transport.as_str()), (1, "mtp"), "file transfer is the fallback when debugging is not allowed");
         assert_eq!(merge_found(vec![], m).len(), 1);
+    }
+
+    #[test]
+    fn the_test_reads_a_file_and_knows_the_backup_kind() {
+        let dev = TempDir::new().unwrap();
+        let phone = FolderPhone { base: dev.path().to_path_buf() };
+        let roots = [root("camera", "Camera", "/sdcard/DCIM", true), root("wa", "WhatsApp", WA_MODERN, true), root("off", "Off", "/sdcard/Off", false)];
+        assert!(test_phone(&roots, &phone).unwrap().read.is_none());
+        jpeg(&dev.path().join("sdcard/DCIM/Camera/a.jpg"), 1);
+        let t = test_phone(&roots, &phone).unwrap();
+        assert_eq!((t.read, t.roots.len(), t.roots[0].files, t.roots[1].missing), (Some(true), 2, 1, true));
+        assert!(find_wa_backup(&phone).is_none());
+        let db = dev.path().join("sdcard/WhatsApp/Databases");
+        fs::create_dir_all(&db).unwrap();
+        fs::write(db.join("msgstore.db.crypt14"), b"x").unwrap();
+        assert!(!find_wa_backup(&phone).unwrap().end_to_end);
+        fs::remove_file(db.join("msgstore.db.crypt14")).unwrap();
+        fs::write(db.join("msgstore.db.crypt15"), b"x").unwrap();
+        assert!(find_wa_backup(&phone).unwrap().end_to_end);
     }
 
     #[test]

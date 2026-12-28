@@ -1,27 +1,29 @@
-//! Fetching the WhatsApp backup key from 1Password through the `op` command line tool (plan 4.2).
+//! The WhatsApp backup key: fetching it from 1Password through the `op` command line tool (plan 4.2), and holding it in memory.
 //!
-//! The key is held in memory only for the length of one decryption: it is never written to disk, logged, or sent to the
-//! frontend. Only the *reference* (e.g. `op://Personal/WhatsApp key/notesPlain`) is stored, in the settings table.
+//! The key is never logged or sent to the frontend, and the only place it is ever saved is the system keychain (`keychain.rs`).
+//! The settings table holds just the 1Password *reference* (e.g. `op://Personal/WhatsApp key/notesPlain`).
 use serde::Serialize;
 use std::io::Read;
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 /// The key stays in memory for this long after it was fetched, so 1Password is not asked again for every match.
 const CACHE_FOR: Duration = Duration::from_secs(12 * 3600);
-static CACHE: Mutex<Option<(String, Zeroizing<String>, Instant)>> = Mutex::new(None);
+/// By 1Password reference, or by keychain account for a key that was typed in.
+static CACHE: LazyLock<Mutex<HashMap<String, (Zeroizing<String>, Instant)>>> = LazyLock::new(Default::default);
 
 pub fn cached(reference: &str) -> Option<Zeroizing<String>> {
     let c = CACHE.lock().ok()?;
-    c.as_ref().filter(|(r, _, at)| r == reference.trim() && at.elapsed() < CACHE_FOR).map(|(_, k, _)| k.clone())
+    c.get(reference.trim()).filter(|(_, at)| at.elapsed() < CACHE_FOR).map(|(k, _)| k.clone())
 }
 pub fn remember_for_a_while(reference: &str, key: &Zeroizing<String>) {
-    if let Ok(mut c) = CACHE.lock() { *c = Some((reference.trim().to_string(), key.clone(), Instant::now())); }
+    if let Ok(mut c) = CACHE.lock() { c.insert(reference.trim().to_string(), (key.clone(), Instant::now())); }
 }
 pub fn forget_cached() {
-    if let Ok(mut c) = CACHE.lock() { *c = None; }
+    if let Ok(mut c) = CACHE.lock() { c.clear(); }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -35,6 +37,12 @@ pub enum KeyProblem {
     NotFound,
     /// The item was found but does not hold a 64-digit hexadecimal key.
     NotAKey,
+    /// The system keychain is locked or missing.
+    Keychain,
+    /// There is no copy of the phone's backup to try the key on.
+    NoBackup,
+    /// The key is fine as such but does not open the backup.
+    WrongKey,
     Other,
 }
 

@@ -20,6 +20,7 @@ mod faces;
 mod devices;
 mod geo;
 mod ingest;
+mod keychain;
 mod meta;
 mod playback;
 mod query;
@@ -47,6 +48,10 @@ pub fn run() {
             web::autostart(app.handle());
             commands::watch_devices(app.handle().clone());
             commands::watch_inbox(app.handle().clone());
+            {
+                let db = app.state::<commands::AppState>().db_path.clone();
+                std::thread::spawn(move || { let _ = commands::move_keys_to_keychain(&db); }); // may wait for an unlock prompt
+            }
             {
                 // A daily safety copy of the database, off the main thread so startup is never held up.
                 let st = app.state::<commands::AppState>();
@@ -188,6 +193,13 @@ pub fn run() {
             commands::wa_key_set,
             commands::wa_key_forget,
             commands::wa_key_test,
+            commands::wa_key_save,
+            commands::wa_key_verify,
+            commands::wa_key_try,
+            commands::device_test,
+            commands::device_find_wa_backup,
+            commands::onboarding_get,
+            commands::onboarding_done,
             commands::import_folder,
             commands::cancel_job,
         ])

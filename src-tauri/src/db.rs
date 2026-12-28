@@ -95,6 +95,15 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+/// Remove a setting and overwrite where it was, in the file and its log.
+pub fn forget_securely(conn: &Connection, key: &str) -> rusqlite::Result<()> {
+    conn.pragma_update(None, "secure_delete", "ON")?;
+    if conn.execute("DELETE FROM settings WHERE key = ?1", [key])? > 0 {
+        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

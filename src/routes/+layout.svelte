@@ -14,9 +14,12 @@
   import { dateReview } from '#lib/datereview.svelte';
   import { devices } from '#lib/devices.svelte';
   import { takeout } from '#lib/takeout.svelte';
+  import { inTauri, isWeb, onboardingGet } from '#lib/api';
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  onMount(() => { void features.load(); void jobs.init(); void dups.load(); void dateReview.load(); void devices.init(); void cleanup.load(); void takeout.init(); });
+  // A new, empty library starts with the setup guide, once.
+  async function maybeWelcome() { if (inTauri && !isWeb && location.pathname === '/') { try { if ((await onboardingGet()).suggest && location.pathname === '/') await goto('/welcome'); } catch { /* it is in Settings too */ } } }
+  onMount(() => { void maybeWelcome(); void features.load(); void jobs.init(); void dups.load(); void dateReview.load(); void devices.init(); void cleanup.load(); void takeout.init(); });
   // a finished import or scan can change what is waiting for review
   $effect(() => { if (jobs.revision) { void cleanup.load(); void dups.load(); void dateReview.load(); } });
   $effect(() => { if (jobs.restored) void features.load(); }); // a restore brings back that library's choice

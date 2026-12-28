@@ -140,7 +140,7 @@ pub fn settings_overview(state: State<AppState>) -> CmdResult<SettingsOverview> 
     let tools = vec![
         ToolStatus { name: "adb".into(), found: devices::find_adb().is_some(), hint: "Needed to sync Android phones. Install android-tools (adb).".into() },
         ToolStatus { name: "ffmpeg".into(), found: on_path("ffmpeg"), hint: "Needed for video thumbnails and details. Install ffmpeg.".into() },
-        ToolStatus { name: "op".into(), found: on_path("op"), hint: "Only for WhatsApp chat names from an encrypted backup (1Password CLI).".into() },
+        ToolStatus { name: "op".into(), found: on_path("op"), hint: "Only if you keep the WhatsApp backup key in 1Password (its command line tool).".into() },
         ToolStatus { name: "rclone".into(), found: on_path("rclone"), hint: "Only to fetch Google Takeout zips from Google Drive.".into() },
     ];
     Ok(SettingsOverview {
@@ -211,6 +211,33 @@ pub fn features_set(key: String, on: bool, state: State<AppState>) -> CmdResult<
     let conn = state.reader.lock().unwrap();
     db::set_setting(&conn, "feature_calendar", if on { "1" } else { "0" }).map_err(err)?;
     Ok(features(&conn))
+}
+
+#[derive(Debug, Serialize)]
+pub struct Onboarding {
+    /// Nothing here yet and the guide was never finished or skipped: open it by itself.
+    pub suggest: bool,
+}
+
+fn onboarding(conn: &Connection, library: &std::path::Path) -> anyhow::Result<Onboarding> {
+    let phones: i64 = conn.query_row("SELECT count(*) FROM sources", [], |r| r.get(0))?;
+    if setting(conn, "onboarding_done").is_some() || phones > 0 {
+        return Ok(Onboarding { suggest: false });
+    }
+    // A lost library is offered a restore instead.
+    let o = restore::options(conn, library)?;
+    Ok(Onboarding { suggest: o.items == 0 && o.backups.is_empty() && !o.can_rebuild && o.unfinished.is_none() && o.damaged.is_none() })
+}
+
+#[tauri::command]
+pub fn onboarding_get(state: State<AppState>) -> CmdResult<Onboarding> {
+    let lib = state.library.lock().unwrap().clone();
+    onboarding(&state.reader.lock().unwrap(), &lib).map_err(err)
+}
+
+#[tauri::command]
+pub fn onboarding_done(state: State<AppState>) -> CmdResult<()> {
+    db::set_setting(&state.reader.lock().unwrap(), "onboarding_done", "1").map_err(err)
 }
 
 /// What can be restored: the backups, and whether the library is empty while its folder still holds photos.
@@ -728,6 +755,23 @@ fn connector_for(serial: &str) -> CmdResult<(Box<dyn devices::DeviceConnector + 
     }
 }
 
+/// The guide's Test button for a phone: can its folders be read right now?
+#[tauri::command]
+pub async fn device_test(id: i64, state: State<'_, AppState>) -> CmdResult<devices::PhoneTest> {
+    if state.running.lock().unwrap().is_some() {
+        return Err("Wait for the running job to finish first.".into());
+    }
+    let (serial, roots) = { let conn = state.reader.lock().unwrap(); (devices::serial_of(&conn, id).map_err(err)?, devices::roots_of(&conn, id).map_err(err)?) };
+    off_main(move || devices::test_phone(&roots, connector_for(&serial)?.0.as_ref()).map_err(err)).await?
+}
+
+/// The guide's Test button for WhatsApp: is there a backup on the phone, and is it end-to-end encrypted?
+#[tauri::command]
+pub async fn device_find_wa_backup(id: i64, state: State<'_, AppState>) -> CmdResult<Option<devices::WaBackupFound>> {
+    let serial = devices::serial_of(&state.reader.lock().unwrap(), id).map_err(err)?;
+    off_main(move || Ok(devices::find_wa_backup(connector_for(&serial)?.0.as_ref()))).await?
+}
+
 /// Copy just the WhatsApp database from the phone (no photos), for matching chats without a full sync.
 #[tauri::command]
 pub async fn device_fetch_wa_db(id: i64, state: State<'_, AppState>) -> CmdResult<Option<devices::WaDbReport>> {
@@ -959,25 +1003,79 @@ fn put_setting(conn: &Connection, key: &str, value: Option<&str>) -> rusqlite::R
         None => conn.execute("DELETE FROM settings WHERE key = ?1", [key]).map(|_| ()),
     }
 }
+/// Everything needed to get at one phone's backup key, read from the settings in one go so no lock is held while a keychain or
+/// 1Password waits for the user.
+struct KeySource {
+    source_id: Option<i64>,
+    /// Where it is in 1Password.
+    reference: Option<String>,
+    /// Keep a copy in the system keychain once fetched from 1Password.
+    remember: bool,
+    /// Name in the system keychain: by serial number, so it still fits after the library was restored or rebuilt.
+    account: String,
+    in_keychain: bool,
+    /// Versions before the keychain kept the key in the database.
+    legacy: Option<zeroize::Zeroizing<String>>,
+}
+
+fn key_source(conn: &Connection, source_id: Option<i64>) -> KeySource {
+    let k = key_setting(source_id);
+    let on = |s: &str| setting(conn, &format!("{k}.{s}")).as_deref() == Some("1");
+    let phone = source_id.map(|id| devices::serial_of(conn, id).unwrap_or_else(|_| format!("source {id}")));
+    KeySource {
+        source_id,
+        reference: setting(conn, &k),
+        remember: on("remember"),
+        account: format!("WhatsApp backup key ({})", phone.as_deref().unwrap_or("no phone")),
+        in_keychain: on("keychain"),
+        legacy: setting(conn, &format!("{k}.key")).map(zeroize::Zeroizing::new),
+    }
+}
+
+impl KeySource {
+    fn cached(&self) -> Option<zeroize::Zeroizing<String>> {
+        secrets::cached(self.reference.as_deref().unwrap_or(&self.account))
+    }
+    fn is_set(&self) -> bool {
+        self.reference.is_some() || self.in_keychain || self.legacy.is_some() || self.cached().is_some()
+    }
+}
+
 /// Decrypt a WhatsApp backup into a private temporary folder (deleted when the returned `TempDir` drops). The key comes from
-/// memory, from the copy stored in the library, or from 1Password, in that order. Also returns a key that was just fetched.
-fn decrypt_backup(reference: &str, stored: Option<String>, src: &std::path::Path, wait: Duration) -> CmdResult<(tempfile::TempDir, PathBuf, Option<zeroize::Zeroizing<String>>)> {
-    let dir = tempfile::tempdir().map_err(err)?;
+/// memory, from the system keychain, or from 1Password, in that order. Also returns a key that was just fetched.
+fn decrypt_backup(from: &KeySource, src: &std::path::Path, wait: Duration) -> Result<(tempfile::TempDir, PathBuf, Option<zeroize::Zeroizing<String>>), secrets::KeyError> {
+    use secrets::{KeyError, KeyProblem};
+    let other = |e: &dyn std::fmt::Display| KeyError { problem: KeyProblem::Other, message: e.to_string() };
+    let dir = tempfile::tempdir().map_err(|e| other(&e))?;
     let out = dir.path().join("msgstore.db");
-    for key in [secrets::cached(reference), stored.map(zeroize::Zeroizing::new)].into_iter().flatten() {
-        match crypt15::decrypt_file(src, &key, &out) {
-            Ok(_) => return Ok((dir, out, None)),
-            // A cached or stored key that no longer opens the backup is stale (WhatsApp made a new one): ask 1Password for the current key.
-            Err(crypt15::Crypt15Error::WrongKey) => secrets::forget_cached(),
-            Err(e) => return Err(err(e)),
+    let mut wrong = false;
+    let mut problem = None;
+    let mut saved = vec![from.cached(), from.legacy.clone()];
+    if from.in_keychain && from.cached().is_none() {
+        match crate::keychain::load(&from.account) {
+            Ok(Some(k)) => saved.push(Some(k)),
+            Ok(None) => problem = Some(KeyError { problem: KeyProblem::NotFound, message: "The key is not in this computer's keychain any more. Enter it again.".into() }),
+            Err(e) => problem = Some(e),
         }
     }
-    let key = secrets::read_key(reference, wait).map_err(err)?;
-    if let Err(e) = crypt15::decrypt_file(src, &key, &out) {
-        if matches!(e, crypt15::Crypt15Error::WrongKey) { secrets::forget_cached(); }
-        return Err(err(e));
+    for key in saved.into_iter().flatten() {
+        match crypt15::decrypt_file(src, &key, &out) {
+            Ok(_) => return Ok((dir, out, None)),
+            // A saved key that no longer opens the backup is stale (WhatsApp made a new one): 1Password may have the current key.
+            Err(crypt15::Crypt15Error::WrongKey) => { secrets::forget_cached(); wrong = true; }
+            Err(e) => return Err(other(&e)),
+        }
     }
-    Ok((dir, out, Some(key)))
+    let wrong_key = || KeyError { problem: KeyProblem::WrongKey, message: "This key does not open the backup. If you switched encrypted backup off and on again, WhatsApp made a new key; also make a new backup in WhatsApp after setting the key.".into() };
+    let Some(reference) = &from.reference else {
+        return Err(if wrong { wrong_key() } else { problem.unwrap_or(KeyError { problem: KeyProblem::NotFound, message: "Set this phone's WhatsApp backup key first.".into() }) });
+    };
+    let key = secrets::read_key(reference, wait)?;
+    match crypt15::decrypt_file(src, &key, &out) {
+        Ok(_) => Ok((dir, out, Some(key))),
+        Err(crypt15::Crypt15Error::WrongKey) => { secrets::forget_cached(); Err(wrong_key()) }
+        Err(e) => Err(other(&e)),
+    }
 }
 
 /// After a phone sync: sort the phone's WhatsApp items into chats using the database just copied from it. Nothing for the
@@ -987,18 +1085,16 @@ fn auto_match_chats(conn: &mut Connection, source_id: i64, serial: &str, report:
     if unsorted == 0 && !report.pulled {
         return None;
     }
-    let k = key_setting(Some(source_id));
-    let Some(reference) = setting(conn, &k) else {
+    let from = key_source(conn, Some(source_id));
+    if !from.is_set() {
         return Some(Err("Chats were not matched: set this phone's WhatsApp backup key first.".into()));
-    };
-    let stored = setting(conn, &format!("{k}.key"));
-    let remember = setting(conn, &format!("{k}.remember")).as_deref() == Some("1");
-    let (_keep, db, fresh) = match decrypt_backup(&reference, stored, std::path::Path::new(&report.local_path), Duration::from_secs(90)) {
+    }
+    let (_keep, db, fresh) = match decrypt_backup(&from, std::path::Path::new(&report.local_path), Duration::from_secs(90)) {
         Ok(x) => x,
         Err(e) => return Some(Err(format!("Chats were not matched: {e}"))),
     };
-    if let (true, Some(key)) = (remember, fresh) {
-        store_key(conn, Some(source_id), &key);
+    if let (true, Some(key)) = (from.remember, fresh) {
+        if crate::keychain::save(&from.account, &key).is_ok() { let _ = mark_kept(conn, from.source_id, true); }
     }
     let contacts = adb_for(serial).ok().map(|a| a.contacts()).unwrap_or_default();
     let r = whatsapp::resolve_from_db(conn, Some(source_id), &db, &contacts).map(|mut s| {
@@ -1008,72 +1104,181 @@ fn auto_match_chats(conn: &mut Connection, source_id: i64, serial: &str, report:
     Some(r.map_err(|e| format!("Chats were not matched: {e:#}")))
 }
 
-/// Store the key itself, only when the user asked for that. The database file is made readable by its owner alone.
-fn store_key(conn: &Connection, source_id: Option<i64>, key: &str) {
-    let _ = put_setting(conn, &format!("{}.key", key_setting(source_id)), Some(key));
-    #[cfg(unix)]
-    if let Some(path) = conn.path() {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-    }
+/// Note whether the keychain holds this phone's key. Either way no copy stays in the database.
+fn mark_kept(conn: &Connection, source_id: Option<i64>, kept: bool) -> rusqlite::Result<()> {
+    let k = key_setting(source_id);
+    put_setting(conn, &format!("{k}.keychain"), kept.then_some("1"))?;
+    db::forget_securely(conn, &format!("{k}.key"))
 }
 
-#[derive(Serialize)]
+/// Earlier versions kept a remembered key in the database. Move such keys to the system keychain, once it can be opened.
+pub fn move_keys_to_keychain(db_path: &std::path::Path) -> anyhow::Result<usize> {
+    let conn = db::open(db_path)?;
+    let old: Vec<String> = conn.prepare("SELECT key FROM settings WHERE key LIKE 'wa_key_ref.%.key'")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    let mut moved = 0;
+    for name in old {
+        let id = name.trim_start_matches("wa_key_ref.").trim_end_matches(".key").parse::<i64>().ok(); // "default" has no phone
+        let from = key_source(&conn, id);
+        let Some(key) = &from.legacy else { continue };
+        crate::keychain::save(&from.account, key)?;
+        mark_kept(&conn, id, true)?;
+        moved += 1;
+    }
+    Ok(moved)
+}
+
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WaKeyState {
+    /// Where the key comes from: "keychain", "onepassword", "memory" (until the app closes, 12 hours at most), or none.
+    place: Option<&'static str>,
     /// The 1Password reference, never the key.
     reference: Option<String>,
-    /// Keep the key on this computer after it has been fetched once.
+    /// Keep a copy in the system keychain after it has been fetched once from 1Password.
     remember: bool,
-    /// A key is stored here right now.
+    /// A key is saved on this computer right now.
     stored: bool,
+}
+
+fn key_state(conn: &Connection, source_id: Option<i64>) -> WaKeyState {
+    let s = key_source(conn, source_id);
+    let stored = s.in_keychain || s.legacy.is_some();
+    let place = if s.reference.is_some() { Some("onepassword") } else if stored { Some("keychain") } else if s.cached().is_some() { Some("memory") } else { None };
+    WaKeyState { place, reference: s.reference, remember: s.remember, stored }
+}
+
+async fn off_main<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> CmdResult<T> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(err)
+}
+
+/// Remove a phone's key from the keychain, the database and memory.
+async fn drop_key(source_id: Option<i64>, state: &State<'_, AppState>) -> CmdResult<()> {
+    let from = key_source(&state.reader.lock().unwrap(), source_id);
+    secrets::forget_cached();
+    if from.in_keychain {
+        off_main(move || crate::keychain::delete(&from.account)).await?.map_err(err)?;
+    }
+    mark_kept(&state.reader.lock().unwrap(), source_id, false).map_err(err)
 }
 
 #[tauri::command]
 pub fn wa_key_get(source_id: Option<i64>, state: State<AppState>) -> CmdResult<WaKeyState> {
+    Ok(key_state(&state.reader.lock().unwrap(), source_id))
+}
+
+/// Use 1Password: saves the reference and the remember choice. Changing the reference or turning remembering off drops a saved key.
+#[tauri::command]
+pub async fn wa_key_set(source_id: Option<i64>, reference: String, remember: bool, state: State<'_, AppState>) -> CmdResult<()> {
+    let r = reference.trim();
+    let changed = setting(&state.reader.lock().unwrap(), &key_setting(source_id)).as_deref().unwrap_or("") != r;
+    if changed || !remember {
+        drop_key(source_id, &state).await?;
+    }
+    let (conn, k) = (state.reader.lock().unwrap(), key_setting(source_id));
+    put_setting(&conn, &k, (!r.is_empty()).then_some(r)).map_err(err)?;
+    put_setting(&conn, &format!("{k}.remember"), remember.then_some("1")).map_err(err)
+}
+
+/// Use a key the user typed or pasted. `keep`: save it in the system keychain; otherwise it is only held in memory.
+#[tauri::command]
+pub async fn wa_key_save(source_id: Option<i64>, key: String, keep: bool, state: State<'_, AppState>) -> CmdResult<WaKeyState> {
+    let typed = zeroize::Zeroizing::new(key);
+    let key = secrets::extract_key(&typed).ok_or("That is not a WhatsApp backup key. It has 64 characters, only digits and the letters a to f.")?;
+    let from = key_source(&state.reader.lock().unwrap(), source_id);
+    if keep {
+        let (account, k) = (from.account.clone(), key.clone());
+        off_main(move || crate::keychain::save(&account, &k)).await?.map_err(err)?;
+        secrets::forget_cached();
+    } else {
+        drop_key(source_id, &state).await?;
+        secrets::remember_for_a_while(&from.account, &key);
+    }
     let conn = state.reader.lock().unwrap();
     let k = key_setting(source_id);
-    Ok(WaKeyState { reference: setting(&conn, &k), remember: setting(&conn, &format!("{k}.remember")).as_deref() == Some("1"), stored: setting(&conn, &format!("{k}.key")).is_some() })
+    put_setting(&conn, &k, None).map_err(err)?; // this key replaces what was in 1Password
+    put_setting(&conn, &format!("{k}.remember"), None).map_err(err)?;
+    mark_kept(&conn, source_id, keep).map_err(err)?;
+    Ok(key_state(&conn, source_id))
 }
 
-/// Saves the reference and the remember choice. Changing the reference or turning remembering off drops a stored key.
+/// Forget the key on this computer. A 1Password reference stays.
 #[tauri::command]
-pub fn wa_key_set(source_id: Option<i64>, reference: String, remember: bool, state: State<AppState>) -> CmdResult<()> {
-    let conn = state.reader.lock().unwrap();
-    let (k, r) = (key_setting(source_id), reference.trim());
-    if setting(&conn, &k).as_deref().unwrap_or("") != r || !remember {
-        put_setting(&conn, &format!("{k}.key"), None).map_err(err)?;
-        secrets::forget_cached();
-    }
-    put_setting(&conn, &k, (!r.is_empty()).then_some(r)).map_err(err)?;
-    put_setting(&conn, &format!("{k}.remember"), remember.then_some("1")).map_err(err)?;
-    Ok(())
-}
-
-/// Forget the key everywhere (stored and in memory). The reference stays.
-#[tauri::command]
-pub fn wa_key_forget(source_id: Option<i64>, state: State<AppState>) -> CmdResult<()> {
-    put_setting(&state.reader.lock().unwrap(), &format!("{}.key", key_setting(source_id)), None).map_err(err)?;
-    secrets::forget_cached();
-    Ok(())
+pub async fn wa_key_forget(source_id: Option<i64>, state: State<'_, AppState>) -> CmdResult<()> {
+    drop_key(source_id, &state).await
 }
 
 /// Checks that 1Password hands back a usable key. Says nothing about the key's value.
 #[tauri::command]
 pub async fn wa_key_test(source_id: Option<i64>, reference: String, state: State<'_, AppState>) -> CmdResult<secrets::KeyCheck> {
     let r = reference.clone();
-    let (check, key) = tauri::async_runtime::spawn_blocking(move || secrets::check(&r)).await.map_err(err)?;
-    if let Some(key) = key {
-        let conn = state.reader.lock().unwrap();
-        if setting(&conn, &format!("{}.remember", key_setting(source_id))).as_deref() == Some("1") && setting(&conn, &key_setting(source_id)).as_deref() == Some(reference.trim()) {
-            store_key(&conn, source_id, &key);
+    let (check, key) = off_main(move || secrets::check(&r)).await?;
+    let from = key_source(&state.reader.lock().unwrap(), source_id);
+    if let (Some(key), true) = (key, from.remember && from.reference.as_deref() == Some(reference.trim())) {
+        if off_main(move || crate::keychain::save(&from.account, &key)).await?.is_ok() {
+            mark_kept(&state.reader.lock().unwrap(), source_id, true).map_err(err)?;
         }
     }
     Ok(check)
 }
 
-/// Match chats from the *encrypted* backup. The key comes from memory (fetched in the last 12 hours), from the stored copy if
-/// the user chose to keep one, or from 1Password. The backup is decrypted into a private temporary folder that is deleted
+/// Try a key before saving anything: the typed one, or the one at a 1Password reference. It is tried on the phone's backup when
+/// a copy is here.
+#[tauri::command]
+pub async fn wa_key_try(source_id: Option<i64>, key: Option<String>, reference: Option<String>, state: State<'_, AppState>) -> CmdResult<secrets::KeyCheck> {
+    let typed = key.map(zeroize::Zeroizing::new);
+    let library = state.library.lock().unwrap().clone();
+    let backup = source_id.and_then(|id| devices::read_wa_db_report(&library, id)).map(|r| PathBuf::from(r.local_path));
+    off_main(move || try_key(typed.as_ref().map(|k| k.as_str()), reference.as_deref().unwrap_or(""), backup.as_deref())).await
+}
+
+fn try_key(typed: Option<&str>, reference: &str, backup: Option<&std::path::Path>) -> secrets::KeyCheck {
+    let no = |problem, message: String| secrets::KeyCheck { ok: false, problem: Some(problem), message };
+    let (key, found) = match typed {
+        Some(t) => match secrets::extract_key(t) {
+            Some(k) => (k, "The key has the right form"),
+            None => return no(secrets::KeyProblem::NotAKey, "That is not a WhatsApp backup key. It has 64 characters, only digits and the letters a to f.".into()),
+        },
+        None => match secrets::read_key(reference, Duration::from_secs(45)) {
+            Ok(k) => (k, "1Password hands over a key of the right form"),
+            Err(e) => return no(e.problem, e.message),
+        },
+    };
+    let Some(backup) = backup else {
+        return no(secrets::KeyProblem::NoBackup, format!("{found}, but there is no copy of the phone's WhatsApp backup here to try it on."));
+    };
+    let opened = tempfile::tempdir().map_err(crypt15::Crypt15Error::Io).and_then(|d| crypt15::decrypt_file(backup, &key, &d.path().join("msgstore.db")).map(|_| ()));
+    match opened {
+        Ok(()) => secrets::KeyCheck { ok: true, problem: None, message: "The key opens this phone's WhatsApp backup.".into() },
+        Err(crypt15::Crypt15Error::WrongKey) => no(secrets::KeyProblem::WrongKey, format!("{found}, but it does not open this phone's backup. Check it for typing mistakes. If WhatsApp made the key after the last backup, tap Back up in WhatsApp and test again.")),
+        Err(e) => no(secrets::KeyProblem::Other, e.to_string()),
+    }
+}
+
+/// The real proof: does the phone's key open the newest backup copied from it?
+#[tauri::command]
+pub async fn wa_key_verify(source_id: i64, state: State<'_, AppState>) -> CmdResult<secrets::KeyCheck> {
+    let no = |problem, message: String| Ok(secrets::KeyCheck { ok: false, problem: Some(problem), message });
+    let library = state.library.lock().unwrap().clone();
+    let Some(report) = devices::read_wa_db_report(&library, source_id) else {
+        return no(secrets::KeyProblem::NoBackup, "No WhatsApp backup has been copied from the phone yet.".into());
+    };
+    let from = key_source(&state.reader.lock().unwrap(), Some(source_id));
+    let (from, r) = off_main(move || { let r = decrypt_backup(&from, std::path::Path::new(&report.local_path), Duration::from_secs(60)).map(|(_, _, fresh)| fresh); (from, r) }).await?;
+    match r {
+        Err(e) => no(e.problem, e.message),
+        Ok(fresh) => {
+            if let (true, Some(key)) = (from.remember, fresh) {
+                if off_main(move || crate::keychain::save(&from.account, &key)).await?.is_ok() {
+                    mark_kept(&state.reader.lock().unwrap(), Some(source_id), true).map_err(err)?;
+                }
+            }
+            Ok(secrets::KeyCheck { ok: true, problem: None, message: "The key opens this phone's WhatsApp backup.".into() })
+        }
+    }
+}
+
+/// Match chats from the *encrypted* backup. The key comes from memory (fetched in the last 12 hours), from the system keychain,
+/// or from 1Password. The backup is decrypted into a private temporary folder that is deleted
 /// afterwards. A plain `.db` is read as is. `contacts_path` is an optional `.vcf` used to name chats.
 #[tauri::command]
 pub async fn chats_resolve_backup(source_id: Option<i64>, backup_path: String, contacts_path: Option<String>, state: State<'_, AppState>) -> CmdResult<whatsapp::ResolveSummary> {
@@ -1086,19 +1291,19 @@ pub async fn chats_resolve_backup(source_id: Option<i64>, backup_path: String, c
         let n = std::fs::File::open(&src).map_err(|e| format!("Could not open the backup: {e}"))?.read(&mut head).map_err(err)?;
         &head[..n] != b"SQLite format 3"
     };
-    let (reference, stored, remember) = {
-        let conn = state.reader.lock().unwrap();
-        let k = key_setting(source_id);
-        (setting(&conn, &k), setting(&conn, &format!("{k}.key")), setting(&conn, &format!("{k}.remember")).as_deref() == Some("1"))
-    };
+    let from = key_source(&state.reader.lock().unwrap(), source_id);
     let backup_mtime = std::fs::metadata(&src).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
     // Decrypting and the 1Password prompt can take a while: keep them off the main thread.
     let (_keep, db_path) = if encrypted {
-        let reference = reference.ok_or("Set where the backup key lives in 1Password first.")?;
         let src2 = src.clone();
-        let (dir, out, fresh) = tauri::async_runtime::spawn_blocking(move || decrypt_backup(&reference, stored, &src2, std::time::Duration::from_secs(60))).await.map_err(err)??;
-        // Only a key that has just opened a backup is worth keeping.
-        if let (true, Some(key)) = (remember, fresh) { store_key(&state.reader.lock().unwrap(), source_id, &key); }
+        let (dir, out, kept) = off_main(move || {
+            decrypt_backup(&from, &src2, Duration::from_secs(60)).map(|(dir, out, fresh)| {
+                // Only a key that has just opened a backup is worth keeping.
+                let kept = matches!(fresh, Some(key) if from.remember && crate::keychain::save(&from.account, &key).is_ok());
+                (dir, out, kept)
+            })
+        }).await?.map_err(err)?;
+        if kept { mark_kept(&state.reader.lock().unwrap(), source_id, true).map_err(err)?; }
         (Some(dir), out)
     } else {
         (None, src)
@@ -1646,5 +1851,81 @@ mod tests {
         assert!(!features(&conn).calendar);
         db::set_setting(&conn, "feature_calendar", "1").unwrap();
         assert!(features(&conn).calendar);
+    }
+
+    const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+    fn phone(conn: &Connection, serial: &str) -> i64 {
+        conn.execute("INSERT INTO sources (kind, name, device_serial) VALUES ('phone', ?1, ?1)", [serial]).unwrap();
+        conn.last_insert_rowid()
+    }
+
+    #[test]
+    fn a_key_kept_by_an_earlier_version_moves_to_the_keychain() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("library.db");
+        let conn = db::open(&path).unwrap();
+        let id = phone(&conn, "MOVE1");
+        for (k, v) in [("", "op://a/b/c"), (".remember", "1"), (".key", KEY)] { db::set_setting(&conn, &format!("wa_key_ref.{id}{k}"), v).unwrap(); }
+        assert_eq!((key_state(&conn, Some(id)).stored, key_state(&conn, Some(id)).place), (true, Some("onepassword")));
+        assert_eq!(move_keys_to_keychain(&path).unwrap(), 1);
+        let s = key_source(&conn, Some(id));
+        assert!(s.in_keychain && s.legacy.is_none());
+        assert_eq!(crate::keychain::load(&s.account).unwrap().unwrap().as_str(), KEY);
+        drop(conn);
+        for f in ["library.db", "library.db-wal"] {
+            let bytes = std::fs::read(dir.path().join(f)).unwrap_or_default();
+            assert!(!bytes.windows(KEY.len()).any(|w| w == KEY.as_bytes()), "no trace left in {f}");
+        }
+    }
+
+    #[test]
+    fn a_locked_keychain_loses_nothing() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("library.db");
+        let conn = db::open(&path).unwrap();
+        let id = phone(&conn, "locked1");
+        db::set_setting(&conn, &format!("wa_key_ref.{id}.key"), KEY).unwrap();
+        assert!(move_keys_to_keychain(&path).is_err());
+        assert!(key_source(&conn, Some(id)).legacy.is_some(), "still usable, and tried again next time");
+    }
+
+    #[test]
+    fn a_key_is_tried_before_it_is_saved() {
+        let f = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(f.path(), crypt15::tests::make(KEY, b"SQLite format 3\0 and the rest")).unwrap();
+        let problem = |k: &str, b| try_key(Some(k), "", b).problem;
+        assert!(try_key(Some(KEY), "", Some(f.path())).ok);
+        assert_eq!(problem(&KEY.replace('0', "1"), Some(f.path())), Some(secrets::KeyProblem::WrongKey));
+        assert_eq!(problem(KEY, None), Some(secrets::KeyProblem::NoBackup));
+        assert_eq!(problem("hunter2", Some(f.path())), Some(secrets::KeyProblem::NotAKey));
+    }
+
+    #[test]
+    fn missing_keys_are_explained() {
+        let conn = db::open_in_memory().unwrap();
+        let id = phone(&conn, "NOKEY1");
+        assert!(!key_source(&conn, Some(id)).is_set());
+        let f = tempfile::NamedTempFile::new().unwrap();
+        let why = |conn: &Connection| decrypt_backup(&key_source(conn, Some(id)), f.path(), Duration::from_secs(1)).unwrap_err();
+        assert_eq!(why(&conn).problem, secrets::KeyProblem::NotFound);
+        mark_kept(&conn, Some(id), true).unwrap(); // e.g. a library restored on another computer
+        assert!(why(&conn).message.contains("not in this computer's keychain"));
+        // typed in, not kept
+        mark_kept(&conn, Some(id), false).unwrap();
+        secrets::remember_for_a_while(&key_source(&conn, Some(id)).account, &zeroize::Zeroizing::new(KEY.into()));
+        assert_eq!(key_state(&conn, Some(id)).place, Some("memory"));
+    }
+
+    #[test]
+    fn the_guide_opens_by_itself_only_for_a_new_library() {
+        let (conn, lib) = (db::open_in_memory().unwrap(), tempfile::TempDir::new().unwrap());
+        assert!(onboarding(&conn, lib.path()).unwrap().suggest);
+        std::fs::create_dir_all(lib.path().join("originals")).unwrap();
+        std::fs::write(lib.path().join("originals/a.jpg"), b"x").unwrap();
+        assert!(!onboarding(&conn, lib.path()).unwrap().suggest, "a lost library is restored instead");
+        std::fs::remove_file(lib.path().join("originals/a.jpg")).unwrap();
+        db::set_setting(&conn, "onboarding_done", "1").unwrap();
+        assert!(!onboarding(&conn, lib.path()).unwrap().suggest);
     }
 }

@@ -33,12 +33,22 @@ export async function mockResolve(): Promise<ResolveSummary> { return { matched:
 void dayOf;
 
 const refs = new Map<string, WaKeyState>();
-export async function mockKeyGet(id: number | null): Promise<WaKeyState> { return refs.get(String(id)) ?? { reference: null, remember: false, stored: false }; }
+const noKey: WaKeyState = { place: null, reference: null, remember: false, stored: false };
+export async function mockKeyGet(id: number | null): Promise<WaKeyState> { return refs.get(String(id)) ?? noKey; }
 export async function mockKeySet(id: number | null, reference: string, remember: boolean) {
-  const old = refs.get(String(id));
-  refs.set(String(id), { reference: reference.trim() || null, remember, stored: remember && old?.reference === reference.trim() && old.stored });
+  const r = reference.trim() || null;
+  refs.set(String(id), { place: r ? 'onepassword' : null, reference: r, remember, stored: !!r && remember });
 }
-export async function mockKeyForget(id: number | null) { const o = refs.get(String(id)); if (o) refs.set(String(id), { ...o, stored: false }); }
+export async function mockKeySave(id: number | null, keep: boolean): Promise<WaKeyState> {
+  const s: WaKeyState = { ...noKey, place: keep ? 'keychain' : 'memory', stored: keep };
+  refs.set(String(id), s);
+  return s;
+}
+export async function mockKeyVerify(id: number): Promise<KeyCheck> {
+  await new Promise((r) => setTimeout(r, 600));
+  return id === 1 ? { ok: true, problem: null, message: "The key opens this phone's WhatsApp backup." } : { ok: false, problem: 'noBackup', message: 'No WhatsApp backup has been copied from the phone yet.' };
+}
+export async function mockKeyForget(id: number | null) { refs.delete(String(id)); }
 export async function mockKeyTest(reference: string): Promise<KeyCheck> {
   await new Promise((r) => setTimeout(r, 600));
   if (!reference.trim()) return { ok: false, problem: 'notFound', message: 'No 1Password reference is set for this phone.' };

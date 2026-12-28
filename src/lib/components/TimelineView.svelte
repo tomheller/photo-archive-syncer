@@ -657,9 +657,10 @@
         <!-- First run: the three ways in. -->
         <div class="start">
           <button class="startcard" onclick={() => jobs.importFolder()} disabled={!inTauri || isWeb}><Icon name="grid" size="xl" /><b>Import a folder</b><span class="dim t12">Photos and videos already on this computer. They are copied; the originals stay untouched.</span></button>
-          <a class="startcard" href="/devices"><Icon name="phone" size="xl" /><b>Sync a phone</b><span class="dim t12">Plug in an Android phone with USB debugging. Syncing is always manual.</span></a>
+          <a class="startcard" href="/devices"><Icon name="phone" size="xl" /><b>Sync a phone</b><span class="dim t12">Photos and WhatsApp media from an Android phone. Syncing is always manual.</span></a>
           <a class="startcard" href="/devices"><Icon name="map" size="xl" /><b>Google Photos</b><span class="dim t12">Bring in a Google Takeout export, with dates, places and favorites.</span></a>
         </div>
+        <p class="t12" style="margin-top:16px"><a href="/welcome" style="color:var(--accent-text)">Open the setup guide</a> <span class="dim">for USB debugging and the WhatsApp backup key.</span></p>
       {:else if mode === 'library' && ui.activeFilters}
         <button class="btn" onclick={() => ui.resetFilters()}>Reset filters</button>
       {/if}

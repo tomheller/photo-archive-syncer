@@ -131,14 +131,14 @@ pub fn decrypt_file(src: &Path, key_hex: &str, dest: &Path) -> Result<u64, Crypt
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Write;
 
     const ROOT: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
     /// Builds a file the way WhatsApp lays it out, so the test does not need a real backup.
-    fn make(root_hex: &str, plain: &[u8]) -> Vec<u8> {
+    pub(crate) fn make(root_hex: &str, plain: &[u8]) -> Vec<u8> {
         let iv = [7u8; 16];
         let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
         z.write_all(plain).unwrap();

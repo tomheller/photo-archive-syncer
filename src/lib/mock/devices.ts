@@ -1,5 +1,5 @@
 // Browser-only phones, so the Devices page can be built and judged without a cable.
-import type { DeviceInfo, DevicesView, DeviceRoot } from '#lib/api';
+import type { PhoneTest, WaBackupFound, DeviceInfo, DevicesView, DeviceRoot } from '#lib/api';
 
 const wa: DeviceRoot[] = [
   { id: 'whatsapp', label: 'WhatsApp', path: '/sdcard/Android/media/com.whatsapp/WhatsApp/Media', enabled: true },
@@ -22,3 +22,11 @@ export async function mockSetOwner(id: number, owner: string) { const p = phones
 export async function mockSetRoots(id: number, roots: DeviceRoot[]) { const p = phones.find((d) => d.sourceId === id); if (p) p.roots = structuredClone(roots); }
 export async function mockSetSince(id: number, since: number | null) { const p = phones.find((d) => d.sourceId === id); if (p) p.since = since; }
 export function mockFinishSync(id: number) { const p = phones.find((d) => d.sourceId === id); if (p) { p.lastSyncAt = now(); p.items += 42; } }
+export async function mockDeviceTest(id: number): Promise<PhoneTest> {
+  await new Promise((r) => setTimeout(r, 600));
+  return { roots: (phones.find((d) => d.sourceId === id)?.roots ?? []).filter((r) => r.enabled).map((r, i) => ({ label: r.label, path: r.path, files: i === 1 ? 0 : 2310, missing: i === 1 })), read: true };
+}
+export async function mockFindBackup(id: number): Promise<WaBackupFound | null> {
+  await new Promise((r) => setTimeout(r, 400));
+  return { name: id === 1 ? 'msgstore.db.crypt15' : 'msgstore.db.crypt14', modified: now() - 3600 * 5, size: 91e6, endToEnd: id === 1 };
+}

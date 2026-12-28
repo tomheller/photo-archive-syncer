@@ -51,6 +51,12 @@ pub fn snapshot_keeping(conn: &Connection, library: &Path, keep: Option<&str>) -
     let tmp = d.join(format!("{name}.partial"));
     let _ = fs::remove_file(&tmp);
     conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy().as_ref()]).context("the snapshot could not be written")?;
+    {
+        // Backups travel with the library folder. A key kept by an earlier version must not.
+        let c = Connection::open(&tmp)?;
+        c.pragma_update(None, "secure_delete", "ON")?;
+        c.execute("DELETE FROM settings WHERE key LIKE 'wa_key_ref.%.key'", [])?;
+    }
     fs::File::open(&tmp)?.sync_all()?;
     fs::rename(&tmp, &dest)?; // never a half-written file under the final name
     let size = fs::metadata(&dest)?.len();
@@ -222,8 +228,10 @@ mod tests {
         let (lib, data) = (TempDir::new().unwrap(), TempDir::new().unwrap());
         let conn = db::open(&data.path().join("library.db")).unwrap();
         conn.execute("INSERT INTO sources (kind, name) VALUES ('folder','x')", []).unwrap();
+        conn.execute("INSERT INTO settings VALUES ('wa_key_ref.1.key','c0ffee-secret')", []).unwrap();
         let first = snapshot(&conn, lib.path()).unwrap();
         let copy = Connection::open(lib.path().join("backups").join(&first.name)).unwrap();
+        assert!(!fs::read(lib.path().join("backups").join(&first.name)).unwrap().windows(13).any(|w| w == b"c0ffee-secret"), "no key in a backup");
         assert_eq!(copy.query_row("SELECT count(*) FROM sources", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
         // pretend there are many old ones: only the newest KEEP stay
         for i in 0..10 {
