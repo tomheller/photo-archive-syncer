@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.0-beta.1 (not released yet)
+
+A first test of the packaged app for Linux and macOS. See v0.2.0 below for what the app does.
+
+- The AppImage, the `.deb` and the macOS app have not been tried yet. Keep your own copy of your photos.
+- The apps are not signed with an Apple certificate, so macOS warns at the first start.
+
 ## v0.2.0 (not released yet)
 
 The first release: a photo and video archive that lives on your own computer.
