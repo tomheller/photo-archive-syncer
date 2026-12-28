@@ -21,7 +21,7 @@ def split_params(s):
     return out
 
 arms, names = [], []
-for m in re.finditer(r'#\[tauri::command\]\s*pub (async )?fn (\w+)\((.*?)\)\s*->\s*(.*?)\s*\{', src, re.S):
+for m in re.finditer(r'#\[tauri::command(?:\(async\))?\]\s*pub (async )?fn (\w+)\((.*?)\)\s*->\s*(.*?)\s*\{', src, re.S):
     is_async, name, params, ret = m.group(1), m.group(2), m.group(3), m.group(4)
     if name in DENY: continue
     call, fields = [], []

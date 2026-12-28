@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Loading from '#lib/components/Loading.svelte';
   import { onMount } from 'svelte';
   import Icon from '#lib/components/Icon.svelte';
   import TripCover from '#lib/components/TripCover.svelte';
@@ -56,6 +57,7 @@
       </div>
     {/if}
 
+    {#if !o}<Loading kind="cards" />{/if}
     {#if o && o.trips.length === 0}
       <div class="page-in" style="max-width:480px;margin:12vh auto;text-align:center">
         <h2 class="h20">No trips yet</h2>

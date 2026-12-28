@@ -21,9 +21,26 @@
     { id: 'loose', label: 'Loose', text: 'Also similar shots and light edits. Review carefully.' }
   ];
 
-  let loaded = $state(false);
+  // The app loads the list at the start for the sidebar, so there is usually something to show at once.
+  let loaded = $state(dups.overview !== null);
   onMount(() => void Promise.all([dups.load(), dups.loadSensitivity()]).then(() => (loaded = true)));
-  $effect(() => { void dups.tier; void dups.sort; if (loaded) void dups.load(); });
+  let asked = `${dups.tier}|${dups.sort}`;
+  $effect(() => {
+    const want = `${dups.tier}|${dups.sort}`;
+    if (want === asked) return;
+    asked = want;
+    shown = STEP;
+    void dups.load();
+  });
+
+  // A big library has thousands of groups. Drawing them all froze the window for seconds, so more are added on the way down.
+  const STEP = 60;
+  let shown = $state(STEP);
+  function more(el: HTMLElement) {
+    const io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) shown += STEP; }, { rootMargin: '1200px' });
+    io.observe(el);
+    return { destroy: () => io.disconnect() };
+  }
   $effect(() => { if (jobs.revision && loaded) void dups.load(); });
 
   const o = $derived(dups.overview);
@@ -98,7 +115,7 @@
         </div>
       {:else if o}
         <ul class="col g8" style="list-style:none;padding:0;margin:0">
-          {#each o.groups as g (g.id)}
+          {#each o.groups.slice(0, shown) as g (g.id)}
             <li><a class="dstrip" href="/duplicates/{g.id}" aria-label="{g.members.length} copies, {fmtBytes(g.reclaimableBytes)} reclaimable">
               <div class="dthumbs">
                 {#each g.members.slice(0, 5) as m (m.assetId)}
@@ -113,6 +130,7 @@
             </a></li>
           {/each}
         </ul>
+        {#if o.groups.length > shown}{#key shown}<div use:more style="height:1px"></div>{/key}{/if}
       {/if}
     </div>
   </div>

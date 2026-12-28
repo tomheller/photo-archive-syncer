@@ -140,12 +140,12 @@ fn stop(app: &AppHandle) {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn web_status(app: AppHandle) -> WebStatus {
     status(&app)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn web_set(enabled: bool, port: Option<u16>, app: AppHandle, state: TState<AppState>) -> Result<WebStatus, String> {
     let port = port.filter(|p| *p >= 1024).unwrap_or_else(|| status(&app).port);
     {

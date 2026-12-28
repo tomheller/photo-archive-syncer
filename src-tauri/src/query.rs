@@ -252,12 +252,13 @@ pub fn get_items(conn: &Connection, offset: i64, limit: i64, f: &Filter) -> Resu
         Some(t) => format!("coalesce((SELECT ta.inferred FROM trip_assets ta WHERE ta.asset_id = assets.id AND ta.trip_id = {t}), 0)"),
         None => "0".to_string(),
     };
+    // Pick the page first, then look up the details: written as one query, the details are also worked out for every row skipped.
     let sql = format!(
         "SELECT id, kind, is_favorite, has_thumb, width, height, duration_ms, taken_at_utc, utc_offset_min, {stack_cols}, {inferred_col},
                 EXISTS (SELECT 1 FROM occurrences o WHERE o.asset_id = assets.id AND o.wa = 1),
                 (SELECT coalesce(c.alias, c.display_name) FROM occurrences o JOIN chats c ON c.id = o.chat_id WHERE o.asset_id = assets.id ORDER BY o.id LIMIT 1),
                 (SELECT group_concat(DISTINCT CASE o.from_me WHEN 1 THEN 'sent:' ELSE 'received:' END || replace(coalesce(s.owner, ''), ',', char(31))) FROM occurrences o JOIN sources s ON s.id = o.source_id WHERE o.asset_id = assets.id AND o.wa = 1 AND o.from_me IS NOT NULL)
-         FROM assets WHERE {wh} ORDER BY {order} LIMIT ? OFFSET ?"
+         FROM assets WHERE id IN (SELECT id FROM assets WHERE {wh} ORDER BY {order} LIMIT ? OFFSET ?) ORDER BY {order}"
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params_from_iter(args), |r| {
@@ -663,6 +664,21 @@ mod tests {
         assert_eq!((year[0].key.as_str(), year[0].photos, year[0].videos), ("2024", 1, 1));
         assert_eq!(year[1].offset_index, 2);
         assert!(get_sections(&conn, "decade", &Filter::default()).is_err());
+    }
+
+    /// Without the right index each of these walked every WhatsApp copy or sorted the whole library, for every page.
+    #[test]
+    fn a_page_uses_the_indexes_made_for_it() {
+        let c = crate::db::open_in_memory().unwrap();
+        let plan = |sql: &str| -> String {
+            let mut st = c.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let rows = st.query_map([], |r| r.get::<_, String>(3)).unwrap().map(|r| r.unwrap()).collect::<Vec<_>>();
+            rows.join("; ")
+        };
+        let wa = plan("SELECT EXISTS (SELECT 1 FROM occurrences o WHERE o.asset_id = assets.id AND o.wa = 1) FROM assets");
+        assert!(wa.contains("idx_occ_asset_wa"), "{wa}");
+        let page = plan(&format!("SELECT id FROM assets WHERE {} ORDER BY {} LIMIT 256", Filter::default().where_clause().0, Filter::default().order().1));
+        assert!(page.contains("idx_assets_live") && !page.contains("TEMP B-TREE"), "{page}");
     }
 
     #[test]

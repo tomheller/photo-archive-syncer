@@ -1,4 +1,7 @@
 //! Tauri commands, app state, job bookkeeping and the `thumb://` protocol.
+//!
+//! Commands are `#[tauri::command(async)]`: a plain `#[tauri::command]` runs on the window's own thread, and the whole
+//! window stands still until it returns.
 
 use crate::{backup, chats, crypt15, db, dedupe, devices, geo, ingest, query, restore, secrets, takeout, thumbs, whatsapp};
 use rusqlite::Connection;
@@ -15,6 +18,9 @@ pub struct AppState {
     pub db_path: PathBuf,
     /// Read connection for UI queries (imports use their own writer connection).
     pub reader: Mutex<Connection>,
+    /// A second one for what is on screen while scrolling (pages, thumbnails, originals), so a slow query elsewhere
+    /// never holds up the grid.
+    pub view: Mutex<Connection>,
     pub library: Mutex<PathBuf>,
     /// At most one import runs at a time: (job id, cancel flag).
     pub running: Mutex<Option<(i64, Arc<AtomicBool>)>>,
@@ -67,7 +73,7 @@ impl AppState {
         let _ = std::fs::remove_dir_all(library.join(".staging"));
         // The UI promises "removed after 30 days"; enforce it at startup.
         let _ = query::purge_expired(&mut conn, &library, 30);
-        Ok(Self { reader: Mutex::new(db::open_reader(&db_path)?), db_path, library: Mutex::new(library), running: Mutex::new(None) })
+        Ok(Self { reader: Mutex::new(db::open_reader(&db_path)?), view: Mutex::new(db::open_reader(&db_path)?), db_path, library: Mutex::new(library), running: Mutex::new(None) })
     }
 }
 
@@ -83,7 +89,7 @@ pub struct LibraryInfo {
     pub items: i64,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_info(state: State<AppState>) -> CmdResult<LibraryInfo> {
     let items = query::count_items(&state.reader.lock().unwrap()).map_err(err)?;
     Ok(LibraryInfo { path: state.library.lock().unwrap().to_string_lossy().into_owned(), items })
@@ -137,7 +143,7 @@ fn on_path(tool: &str) -> bool {
     std::env::var_os("PATH").into_iter().flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).any(|d| d.join(tool).is_file())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn settings_overview(state: State<AppState>) -> CmdResult<SettingsOverview> {
     let lib = state.library.lock().unwrap().clone();
     let items = query::count_items(&state.reader.lock().unwrap()).map_err(err)?;
@@ -160,7 +166,7 @@ pub fn settings_overview(state: State<AppState>) -> CmdResult<SettingsOverview> 
 }
 
 /// Snapshot the database and refresh the plain-text export of favorites, trips and chats.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn backup_now(state: State<AppState>) -> CmdResult<backup::BackupInfo> {
     let lib = state.library.lock().unwrap().clone();
     let conn = state.reader.lock().unwrap();
@@ -175,7 +181,7 @@ pub fn backup_now(state: State<AppState>) -> CmdResult<backup::BackupInfo> {
     Ok(b)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_library(path: String, state: State<AppState>) -> CmdResult<()> {
     if state.running.lock().unwrap().is_some() {
         return Err("An import is running; wait for it to finish first.".into());
@@ -202,12 +208,12 @@ fn features(conn: &Connection) -> Features {
     Features { calendar: setting(conn, "feature_calendar").as_deref() == Some("1") }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn features_get(state: State<AppState>) -> CmdResult<Features> {
     Ok(features(&state.reader.lock().unwrap()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn features_set(key: String, on: bool, state: State<AppState>) -> CmdResult<Features> {
     if key != "calendar" {
         return Err("Unknown feature.".into());
@@ -233,26 +239,26 @@ fn onboarding(conn: &Connection, library: &std::path::Path) -> anyhow::Result<On
     Ok(Onboarding { suggest: o.items == 0 && o.backups.is_empty() && !o.can_rebuild && o.unfinished.is_none() && o.damaged.is_none() })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn onboarding_get(state: State<AppState>) -> CmdResult<Onboarding> {
     let lib = state.library.lock().unwrap().clone();
     onboarding(&state.reader.lock().unwrap(), &lib).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn onboarding_done(state: State<AppState>) -> CmdResult<()> {
     db::set_setting(&state.reader.lock().unwrap(), "onboarding_done", "1").map_err(err)
 }
 
 /// What can be restored: the backups, and whether the library is empty while its folder still holds photos.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn restore_options(state: State<AppState>) -> CmdResult<restore::Options> {
     let lib = state.library.lock().unwrap().clone();
     restore::options(&state.reader.lock().unwrap(), &lib).map_err(err)
 }
 
 /// Go back to the named backup; without a name, continue a stopped restore or rebuild an empty library from its files.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn restore_start(name: Option<String>, app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
     let data = state.db_path.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
     let payload = serde_json::json!({ "name": name });
@@ -263,19 +269,19 @@ pub fn restore_start(name: Option<String>, app: AppHandle, state: State<AppState
     start_job(app, &state, "restore", payload, true, work)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_sections(granularity: String, filter: Option<query::Filter>, state: State<AppState>) -> CmdResult<Vec<query::Section>> {
-    query::get_sections(&state.reader.lock().unwrap(), &granularity, &filter.unwrap_or_default()).map_err(err)
+    query::get_sections(&state.view.lock().unwrap(), &granularity, &filter.unwrap_or_default()).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_items(offset: i64, limit: i64, filter: Option<query::Filter>, state: State<AppState>) -> CmdResult<Vec<query::Item>> {
-    query::get_items(&state.reader.lock().unwrap(), offset, limit, &filter.unwrap_or_default()).map_err(err)
+    query::get_items(&state.view.lock().unwrap(), offset, limit, &filter.unwrap_or_default()).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_item_detail(id: i64, state: State<AppState>) -> CmdResult<query::Detail> {
-    let mut d = query::get_detail(&state.reader.lock().unwrap(), id).map_err(err)?;
+    let mut d = query::get_detail(&state.view.lock().unwrap(), id).map_err(err)?;
     // The UI wants a real location for "reveal in folder / copy path".
     let full = state.library.lock().unwrap().join("originals").join(&d.path);
     if d.kind == "photo" { d.shooting = crate::meta::shooting_details(&full); }
@@ -283,25 +289,25 @@ pub fn get_item_detail(id: i64, state: State<AppState>) -> CmdResult<query::Deta
     Ok(d)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_favorite(ids: Vec<i64>, favorite: bool, state: State<AppState>) -> CmdResult<usize> {
     query::set_favorite(&state.reader.lock().unwrap(), &ids, favorite).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn dates_guessed(state: State<AppState>) -> CmdResult<crate::datereview::GuessedOverview> {
     crate::datereview::list_guessed(&state.reader.lock().unwrap()).map_err(err)
 }
 
 /// `local` = new date and time (`YYYY-MM-DDTHH:MM`), or none to say the current date is right.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn dates_set(ids: Vec<i64>, local: Option<String>, state: State<AppState>) -> CmdResult<usize> {
     crate::datereview::set_taken(&state.reader.lock().unwrap(), &ids, local.as_deref()).map_err(err)
 }
 
 // ---------- people ----------
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn faces_scan(app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
     let _ = db::set_setting(&state.reader.lock().unwrap(), "faces_consent", "1");
     start_job(
@@ -315,13 +321,13 @@ pub fn faces_scan(app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
 }
 
 /// "This is a real photo" (`class` none) or a manual label; the choice sticks.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn media_class_set(ids: Vec<i64>, class: Option<String>, state: State<AppState>) -> CmdResult<()> {
     let class = class.filter(|c| ["gif", "sticker", "screenshot", "meme"].contains(&c.as_str()));
     crate::media_class::set_class(&state.reader.lock().unwrap(), &ids, class.as_deref()).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn search_interpret(query: String, state: State<AppState>) -> CmdResult<crate::search::Interpretation> {
     let conn = state.reader.lock().unwrap();
     let mut r = crate::search::interpret(&conn, &query).map_err(err)?;
@@ -344,17 +350,17 @@ pub fn search_interpret(query: String, state: State<AppState>) -> CmdResult<crat
     Ok(r)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn tags_status(state: State<AppState>) -> CmdResult<crate::tagging::Status> {
     crate::tagging::status(&state.reader.lock().unwrap(), state.db_path.parent().unwrap_or(std::path::Path::new("."))).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn tags_set_auto(on: bool, state: State<AppState>) -> CmdResult<()> {
     db::set_setting(&state.reader.lock().unwrap(), "tags_auto", if on { "1" } else { "0" }).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn tags_install(app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
     let data = state.db_path.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
     let work: Work = Box::new(move |_conn, _lib, cancel, progress| {
@@ -364,7 +370,7 @@ pub fn tags_install(app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
     start_job(app, &state, "tags_install", serde_json::json!({}), false, work)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn tags_scan(app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
     start_job(app, &state, "tag_scan", serde_json::json!({}), false, tag_scan_work(state.db_path.parent().unwrap_or(std::path::Path::new(".")).to_path_buf()))
 }
@@ -376,59 +382,59 @@ fn tag_scan_work(data: PathBuf) -> Work {
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn on_this_day(state: State<AppState>) -> CmdResult<Vec<crate::query::Memory>> {
     use chrono::Datelike;
     let t = chrono::Local::now();
     crate::query::on_this_day(&state.reader.lock().unwrap(), (t.year(), t.month(), t.day())).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn map_clusters(cell: f64, state: State<AppState>) -> CmdResult<Vec<crate::query::Cluster>> {
     crate::query::map_clusters(&state.reader.lock().unwrap(), cell).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cleanup_overview(state: State<AppState>) -> CmdResult<Vec<crate::media_class::CleanupKind>> {
     crate::media_class::cleanup_overview(&state.reader.lock().unwrap()).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn people_list(include_singles: Option<bool>, state: State<AppState>) -> CmdResult<crate::faces::PeopleOverview> {
     crate::faces::list_people(&state.reader.lock().unwrap(), include_singles.unwrap_or(false)).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn person_get(id: i64, offset: Option<usize>, limit: Option<usize>, state: State<AppState>) -> CmdResult<crate::faces::PersonDetail> {
     crate::faces::get_person(&state.reader.lock().unwrap(), id, offset.unwrap_or(0), limit.unwrap_or(0)).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn people_similar(id: i64, limit: Option<usize>, state: State<AppState>) -> CmdResult<Vec<crate::faces::SimilarPerson>> {
     crate::faces::similar_people(&state.reader.lock().unwrap(), id, limit.unwrap_or(3)).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn person_rename(id: i64, name: String, state: State<AppState>) -> CmdResult<()> {
     crate::faces::rename(&state.reader.lock().unwrap(), id, &name).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn person_set_cover(id: i64, face_id: i64, state: State<AppState>) -> CmdResult<()> {
     crate::faces::set_cover(&state.reader.lock().unwrap(), id, face_id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn person_set_hidden(id: i64, hidden: bool, state: State<AppState>) -> CmdResult<()> {
     crate::faces::set_hidden(&state.reader.lock().unwrap(), id, hidden).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn people_merge(ids: Vec<i64>, into: i64, state: State<AppState>) -> CmdResult<Vec<crate::faces::MergeUndo>> {
     crate::faces::merge(&mut state.reader.lock().unwrap(), &ids, into).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn people_unmerge(undo: Vec<crate::faces::MergeUndo>, state: State<AppState>) -> CmdResult<()> {
     let mut conn = state.reader.lock().unwrap();
     for u in &undo {
@@ -437,23 +443,23 @@ pub fn people_unmerge(undo: Vec<crate::faces::MergeUndo>, state: State<AppState>
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn faces_move(face_ids: Vec<i64>, person_id: i64, state: State<AppState>) -> CmdResult<()> {
     crate::faces::move_faces(&mut state.reader.lock().unwrap(), &face_ids, person_id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn faces_stats(state: State<AppState>) -> CmdResult<crate::faces::FaceStats> {
     crate::faces::stats(&state.reader.lock().unwrap()).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn faces_set_option(key: String, value: bool, state: State<AppState>) -> CmdResult<()> {
     let k = match key.as_str() { "auto" => "faces_auto", "paused" => "faces_paused", _ => return Err("Unknown option.".into()) };
     db::set_setting(&state.reader.lock().unwrap(), k, if value { "1" } else { "0" }).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn faces_delete_all(state: State<AppState>) -> CmdResult<()> {
     if state.running.lock().unwrap().is_some() {
         return Err("Wait for the running job to finish first.".into());
@@ -462,12 +468,12 @@ pub fn faces_delete_all(state: State<AppState>) -> CmdResult<()> {
     crate::faces::delete_all(&mut state.reader.lock().unwrap()).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn faces_split_off(face_ids: Vec<i64>, state: State<AppState>) -> CmdResult<i64> {
     crate::faces::split_off(&mut state.reader.lock().unwrap(), &face_ids).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn people_regroup(state: State<AppState>) -> CmdResult<()> {
     if state.running.lock().unwrap().is_some() {
         return Err("Wait for the running job to finish first.".into());
@@ -475,30 +481,30 @@ pub fn people_regroup(state: State<AppState>) -> CmdResult<()> {
     crate::faces::regroup(&mut state.reader.lock().unwrap()).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_trashed(ids: Vec<i64>, trashed: bool, state: State<AppState>) -> CmdResult<usize> {
     query::set_trashed(&state.reader.lock().unwrap(), &ids, trashed).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn trash_stats(ids: Option<Vec<i64>>, state: State<AppState>) -> CmdResult<query::TrashStats> {
     query::trash_stats(&state.reader.lock().unwrap(), ids.as_deref()).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_permanently(ids: Vec<i64>, state: State<AppState>) -> CmdResult<query::TrashStats> {
     let library = state.library.lock().unwrap().clone();
     query::delete_permanently(&mut state.reader.lock().unwrap(), &library, &ids).map_err(err)
 }
 
 /// How many permanently deleted items are kept out of imports.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn removed_count(state: State<AppState>) -> CmdResult<i64> {
     query::removed_count(&state.reader.lock().unwrap()).map_err(err)
 }
 
 /// Let permanently deleted items be imported again.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn removed_allow(state: State<AppState>) -> CmdResult<usize> {
     if state.running.lock().unwrap().is_some() {
         return Err("Wait for the running job to finish first.".into());
@@ -506,7 +512,7 @@ pub fn removed_allow(state: State<AppState>) -> CmdResult<usize> {
     query::removed_allow(&mut state.reader.lock().unwrap()).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_sources(state: State<AppState>) -> CmdResult<Vec<query::SourceInfo>> {
     query::list_sources(&state.reader.lock().unwrap()).map_err(err)
 }
@@ -666,15 +672,16 @@ pub struct DevicesView {
     pub devices: Vec<devices::DeviceInfo>,
 }
 
-fn current_devices(conn: &Connection) -> Result<DevicesView, String> {
+/// Asking adb and the desktop takes up to a second, so the database is only locked afterwards.
+fn current_devices(state: &AppState) -> Result<DevicesView, String> {
     let adb = devices::find_adb();
     let found = devices::merge_found(adb.as_deref().and_then(|b| devices::adb_devices(b).ok()).unwrap_or_default(), devices::mtp_devices());
-    Ok(DevicesView { adb: adb.map(|p| p.to_string_lossy().into_owned()), devices: devices::list(conn, &found).map_err(err)? })
+    Ok(DevicesView { adb: adb.map(|p| p.to_string_lossy().into_owned()), devices: devices::list(&state.reader.lock().unwrap(), &found).map_err(err)? })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn devices_list(state: State<AppState>) -> CmdResult<DevicesView> {
-    current_devices(&state.reader.lock().unwrap())
+    current_devices(&state)
 }
 
 /// Plugging a phone in or out only refreshes its card: nothing is copied until the user presses Sync.
@@ -704,7 +711,7 @@ fn adb_for(serial: &str) -> CmdResult<devices::Adb> {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn device_register(serial: String, name: String, state: State<AppState>) -> CmdResult<i64> {
     let (model, profile) = match adb_for(&serial) {
         Ok(adb) => {
@@ -720,28 +727,28 @@ pub fn device_register(serial: String, name: String, state: State<AppState>) -> 
     devices::register(&state.reader.lock().unwrap(), &serial, &name, model.as_deref(), &profile).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn device_rename(id: i64, name: String, state: State<AppState>) -> CmdResult<()> {
     devices::rename(&state.reader.lock().unwrap(), id, &name).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn source_set_owner(id: i64, owner: String, state: State<AppState>) -> CmdResult<()> {
     devices::set_owner(&state.reader.lock().unwrap(), id, &owner).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn device_set_since(id: i64, since: Option<i64>, state: State<AppState>) -> CmdResult<()> {
     devices::set_since(&state.reader.lock().unwrap(), id, since).map_err(err)
 }
 
 /// The WhatsApp database pulled from this phone at its last sync, if any.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn wa_backup_path(id: i64, state: State<AppState>) -> CmdResult<Option<devices::WaDbReport>> {
     Ok(devices::read_wa_db_report(&state.library.lock().unwrap(), id))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn device_set_roots(id: i64, roots: Vec<devices::Root>, state: State<AppState>) -> CmdResult<()> {
     devices::set_roots(&state.reader.lock().unwrap(), id, roots).map_err(err)
 }
@@ -792,7 +799,7 @@ pub async fn device_fetch_wa_db(id: i64, state: State<'_, AppState>) -> CmdResul
     .map_err(err)?
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn device_sync(id: i64, full: Option<bool>, app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
     let serial = devices::serial_of(&state.reader.lock().unwrap(), id).map_err(err)?;
     let serial_for_job = serial.clone();
@@ -862,12 +869,12 @@ fn takeout_status_of(conn: &Connection) -> TakeoutStatus {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn takeout_status(state: State<AppState>) -> CmdResult<TakeoutStatus> {
     Ok(takeout_status_of(&state.reader.lock().unwrap()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn takeout_set_inbox(path: String, state: State<AppState>) -> CmdResult<()> {
     let p = PathBuf::from(&path);
     if !p.is_absolute() {
@@ -877,7 +884,7 @@ pub fn takeout_set_inbox(path: String, state: State<AppState>) -> CmdResult<()> 
     db::set_setting(&state.reader.lock().unwrap(), "takeout_inbox", &path).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn takeout_set_auto(on: bool, state: State<AppState>) -> CmdResult<()> {
     db::set_setting(&state.reader.lock().unwrap(), "takeout_auto", if on { "1" } else { "0" }).map_err(err)
 }
@@ -931,61 +938,61 @@ fn start_takeout_import(app: AppHandle, state: &AppState) -> CmdResult<i64> {
     start_job(app, state, "takeout_import", serde_json::json!({}), true, work)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn takeout_import(app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
     start_takeout_import(app, &state)
 }
 
 // ---------- chats ----------
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn chats_overview(state: State<AppState>) -> CmdResult<chats::ChatsOverview> {
     chats::overview(&state.reader.lock().unwrap()).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn chat_get(id: i64, state: State<AppState>) -> CmdResult<chats::ChatCard> {
     chats::get_chat(&state.reader.lock().unwrap(), id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn chat_create(name: String, is_group: bool, state: State<AppState>) -> CmdResult<i64> {
     chats::create(&state.reader.lock().unwrap(), &name, is_group).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn chat_set_alias(id: i64, alias: String, state: State<AppState>) -> CmdResult<()> {
     chats::set_alias(&state.reader.lock().unwrap(), id, &alias).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn chat_set_hidden(id: i64, hidden: bool, state: State<AppState>) -> CmdResult<()> {
     chats::set_hidden(&state.reader.lock().unwrap(), id, hidden).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn chats_assign(asset_ids: Vec<i64>, chat_id: i64, state: State<AppState>) -> CmdResult<usize> {
     chats::assign(&mut state.reader.lock().unwrap(), &asset_ids, chat_id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn chats_unassign(asset_ids: Vec<i64>, state: State<AppState>) -> CmdResult<usize> {
     chats::unassign(&state.reader.lock().unwrap(), &asset_ids).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn chats_merge(ids: Vec<i64>, state: State<AppState>) -> CmdResult<i64> {
     chats::merge(&mut state.reader.lock().unwrap(), &ids).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn chat_delete(id: i64, state: State<AppState>) -> CmdResult<()> {
     chats::delete(&mut state.reader.lock().unwrap(), id).map_err(err)
 }
 
 /// Match a phone's WhatsApp files to chats using a decrypted `msgstore.db`. If the phone is plugged in, its contacts
 /// are read to name individual chats; if not, chats are named by phone number.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn chats_resolve(source_id: i64, db_path: String, state: State<AppState>) -> CmdResult<whatsapp::ResolveSummary> {
     if state.running.lock().unwrap().is_some() {
         return Err("Wait for the running job to finish first.".into());
@@ -1165,7 +1172,7 @@ async fn drop_key(source_id: Option<i64>, state: &State<'_, AppState>) -> CmdRes
     mark_kept(&state.reader.lock().unwrap(), source_id, false).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn wa_key_get(source_id: Option<i64>, state: State<AppState>) -> CmdResult<WaKeyState> {
     Ok(key_state(&state.reader.lock().unwrap(), source_id))
 }
@@ -1323,7 +1330,7 @@ pub async fn chats_resolve_backup(source_id: Option<i64>, backup_path: String, c
     Ok(sum) // `_keep` drops here and the decrypted copy is deleted
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn import_folder(path: String, app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
     let folder = PathBuf::from(&path);
     let work: Work = Box::new(move |conn, library, cancel, progress| {
@@ -1373,13 +1380,13 @@ pub async fn calendar_candidates(source_year: i32, target_year: i32, per_slot: u
 }
 
 /// The photos chosen so far for a calendar year (slot 0 = cover, 1-12 = months).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn calendar_picks(year: i32, state: State<AppState>) -> CmdResult<std::collections::BTreeMap<u32, i64>> {
     crate::calendar::picks(&state.reader.lock().unwrap(), year).map_err(err)
 }
 
 /// Choose (or clear) the photo for one slot. The picks are mirrored into the album "Kalender <year>".
-#[tauri::command]
+#[tauri::command(async)]
 pub fn calendar_set_pick(year: i32, slot: u32, asset_id: Option<i64>, state: State<AppState>) -> CmdResult<std::collections::BTreeMap<u32, i64>> {
     crate::calendar::set_pick(&mut state.reader.lock().unwrap(), year, slot, asset_id).map_err(err)
 }
@@ -1396,7 +1403,7 @@ pub async fn calendar_export(year: i32, folder: String, state: State<'_, AppStat
 }
 
 /// Write the chosen originals (ids, or everything a filter shows) into `<folder>/<name>.zip`.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn export_zip(ids: Option<Vec<i64>>, filter: Option<crate::query::Filter>, name: String, folder: String, app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
     let ids = crate::export::resolve_ids(&state.reader.lock().unwrap(), ids, filter.as_ref()).map_err(err)?;
     if ids.is_empty() {
@@ -1426,7 +1433,7 @@ pub fn export_zip(ids: Option<Vec<i64>>, filter: Option<crate::query::Filter>, n
 }
 
 /// Re-read every original and compare it with the fingerprint taken at import. Runs as a job; the result is kept (see `health_report`).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn health_check(app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
     let work: Work = Box::new(|conn, library, cancel, progress| {
         let r = crate::health::check(conn, library, cancel, progress)?;
@@ -1437,22 +1444,22 @@ pub fn health_check(app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
     start_job(app, &state, "health_check", serde_json::json!({}), false, work)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn health_report(state: State<AppState>) -> CmdResult<Option<crate::health::Report>> {
     Ok(crate::health::last(&state.reader.lock().unwrap()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn albums_list(state: State<AppState>) -> CmdResult<Vec<crate::albums::Album>> {
     crate::albums::list(&state.reader.lock().unwrap()).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn album_get(id: i64, state: State<AppState>) -> CmdResult<crate::albums::Album> {
     crate::albums::get(&state.reader.lock().unwrap(), id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn album_create(name: String, ids: Option<Vec<i64>>, state: State<AppState>) -> CmdResult<i64> {
     let mut conn = state.reader.lock().unwrap();
     let id = crate::albums::create(&conn, &name).map_err(err)?;
@@ -1460,42 +1467,42 @@ pub fn album_create(name: String, ids: Option<Vec<i64>>, state: State<AppState>)
     Ok(id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn album_rename(id: i64, name: String, state: State<AppState>) -> CmdResult<()> {
     crate::albums::rename(&state.reader.lock().unwrap(), id, &name).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn album_delete(id: i64, state: State<AppState>) -> CmdResult<()> {
     crate::albums::delete(&state.reader.lock().unwrap(), id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn album_add(id: i64, ids: Vec<i64>, state: State<AppState>) -> CmdResult<usize> {
     crate::albums::add(&mut state.reader.lock().unwrap(), id, &ids).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn album_remove(id: i64, ids: Vec<i64>, state: State<AppState>) -> CmdResult<usize> {
     crate::albums::remove(&mut state.reader.lock().unwrap(), id, &ids).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn album_set_cover(id: i64, asset_id: i64, state: State<AppState>) -> CmdResult<()> {
     crate::albums::set_cover(&state.reader.lock().unwrap(), id, asset_id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn trips_list(state: State<AppState>) -> CmdResult<geo::TripsOverview> {
     geo::list_trips(&state.reader.lock().unwrap()).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn trip_get(id: i64, state: State<AppState>) -> CmdResult<geo::TripDetail> {
     geo::get_trip(&state.reader.lock().unwrap(), id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn trips_detect(state: State<AppState>) -> CmdResult<geo::DetectSummary> {
     if state.running.lock().unwrap().is_some() {
         return Err("Wait for the running job to finish first.".into());
@@ -1503,57 +1510,57 @@ pub fn trips_detect(state: State<AppState>) -> CmdResult<geo::DetectSummary> {
     geo::detect(&mut state.reader.lock().unwrap()).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn trips_mark_reviewed(state: State<AppState>) -> CmdResult<()> {
     geo::mark_reviewed(&state.reader.lock().unwrap()).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn trip_rename(id: i64, name: String, state: State<AppState>) -> CmdResult<()> {
     geo::rename(&state.reader.lock().unwrap(), id, &name).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn trip_set_cover(id: i64, asset_id: i64, state: State<AppState>) -> CmdResult<()> {
     geo::set_cover(&state.reader.lock().unwrap(), id, asset_id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn trip_set_locked(id: i64, locked: bool, state: State<AppState>) -> CmdResult<()> {
     geo::set_locked(&state.reader.lock().unwrap(), id, locked).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn trip_remove_items(id: i64, asset_ids: Vec<i64>, state: State<AppState>) -> CmdResult<()> {
     geo::remove_items(&mut state.reader.lock().unwrap(), id, &asset_ids).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn trip_add_items(id: i64, asset_ids: Vec<i64>, state: State<AppState>) -> CmdResult<()> {
     geo::add_items(&mut state.reader.lock().unwrap(), id, &asset_ids).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn trips_merge(ids: Vec<i64>, state: State<AppState>) -> CmdResult<i64> {
     geo::merge(&mut state.reader.lock().unwrap(), &ids).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn trip_split(id: i64, day: String, state: State<AppState>) -> CmdResult<i64> {
     geo::split(&mut state.reader.lock().unwrap(), id, &day).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn trip_delete(id: i64, state: State<AppState>) -> CmdResult<()> {
     geo::delete(&mut state.reader.lock().unwrap(), id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn trips_get_settings(state: State<AppState>) -> CmdResult<geo::TripSettings> {
     Ok(geo::get_settings(&state.reader.lock().unwrap()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn trips_set_settings(settings: geo::TripSettings, state: State<AppState>) -> CmdResult<geo::DetectSummary> {
     if state.running.lock().unwrap().is_some() {
         return Err("Wait for the running job to finish first.".into());
@@ -1561,18 +1568,18 @@ pub fn trips_set_settings(settings: geo::TripSettings, state: State<AppState>) -
     geo::set_settings(&mut state.reader.lock().unwrap(), &settings).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn dup_scan(app: AppHandle, state: State<AppState>) -> CmdResult<i64> {
     let level = db::get_setting(&state.reader.lock().unwrap(), "dup_sensitivity").ok().flatten().unwrap_or_else(|| "normal".into());
     start_job(app, &state, "dup_scan", serde_json::json!({}), false, dup_scan_work(level))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn dup_get_sensitivity(state: State<AppState>) -> CmdResult<String> {
     Ok(db::get_setting(&state.reader.lock().unwrap(), "dup_sensitivity").map_err(err)?.unwrap_or_else(|| "normal".into()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn dup_set_sensitivity(level: String, state: State<AppState>) -> CmdResult<()> {
     if !["strict", "normal", "loose"].contains(&level.as_str()) {
         return Err("Sensitivity must be strict, normal or loose.".into());
@@ -1580,32 +1587,32 @@ pub fn dup_set_sensitivity(level: String, state: State<AppState>) -> CmdResult<(
     db::set_setting(&state.reader.lock().unwrap(), "dup_sensitivity", &level).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn dup_overview(tier: Option<String>, sort: Option<String>, state: State<AppState>) -> CmdResult<dedupe::Overview> {
     dedupe::overview(&state.reader.lock().unwrap(), tier.as_deref(), sort.as_deref().unwrap_or("size")).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn dup_group(id: i64, state: State<AppState>) -> CmdResult<dedupe::GroupInfo> {
     dedupe::get_group(&state.reader.lock().unwrap(), id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn dup_merge(group_id: i64, primary_id: i64, state: State<AppState>) -> CmdResult<dedupe::MergeResult> {
     dedupe::merge_group(&mut state.reader.lock().unwrap(), group_id, primary_id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn dup_dismiss(group_id: i64, state: State<AppState>) -> CmdResult<()> {
     dedupe::dismiss_group(&mut state.reader.lock().unwrap(), group_id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn dup_merge_all_exact(state: State<AppState>) -> CmdResult<Vec<i64>> {
     dedupe::merge_all_exact(&mut state.reader.lock().unwrap()).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn dup_undo(group_ids: Vec<i64>, state: State<AppState>) -> CmdResult<usize> {
     let mut conn = state.reader.lock().unwrap();
     let mut n = 0;
@@ -1636,7 +1643,7 @@ pub fn stop_running_job(running: &Mutex<Option<(i64, Arc<AtomicBool>)>>, wait: D
     true
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cancel_job(id: i64, state: State<AppState>) -> bool {
     match &*state.running.lock().unwrap() {
         Some((jid, flag)) if *jid == id => {
@@ -1658,7 +1665,7 @@ pub fn thumb_response(app: &AppHandle, uri_path: &str) -> Response<Vec<u8>> {
         return not_found();
     }
     let state = app.state::<AppState>();
-    let hash: Option<Vec<u8>> = state.reader.lock().unwrap().query_row("SELECT content_hash FROM assets WHERE id = ?1", [id], |r| r.get(0)).ok();
+    let hash: Option<Vec<u8>> = state.view.lock().unwrap().query_row("SELECT content_hash FROM assets WHERE id = ?1", [id], |r| r.get(0)).ok();
     let Some(hash) = hash else { return not_found() };
     let library = state.library.lock().unwrap().clone();
     let hex = ingest::hex(&hash);
@@ -1732,7 +1739,7 @@ fn media_path(app: &AppHandle, uri_path: &str) -> Option<PathBuf> {
     let (id_part, converted) = match trimmed.strip_suffix("/web") { Some(i) => (i, true), None => (trimmed, false) };
     let id = id_part.parse::<i64>().ok()?;
     let state = app.state::<AppState>();
-    let (rel, hash): (String, Vec<u8>) = state.reader.lock().unwrap().query_row("SELECT path, content_hash FROM assets WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).ok()?;
+    let (rel, hash): (String, Vec<u8>) = state.view.lock().unwrap().query_row("SELECT path, content_hash FROM assets WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).ok()?;
     let lib = state.library.lock().unwrap().clone();
     Some(if converted { crate::playback::cache_path(&lib, &ingest::hex(&hash)) } else { lib.join("originals").join(rel) })
 }

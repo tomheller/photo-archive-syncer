@@ -61,12 +61,12 @@ fn auto(conn: &rusqlite::Connection) -> bool {
 }
 
 /// Whether the app looks for updates by itself. On unless switched off.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_auto_get(state: State<AppState>) -> bool {
     auto(&state.reader.lock().unwrap())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_auto_set(on: bool, state: State<AppState>) -> Result<(), String> {
     db::set_setting(&state.reader.lock().unwrap(), AUTO, if on { "1" } else { "0" }).map_err(|e| e.to_string())
 }

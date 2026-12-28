@@ -102,6 +102,7 @@
     if (!canvas) return;
     cancelAnimationFrame(frame);
     frame = requestAnimationFrame(() => {
+      if (!canvas) return; // left the page meanwhile
       const dr = window.devicePixelRatio || 1;
       if (canvas.width !== Math.round(W * dr) || canvas.height !== Math.round(H * dr)) { canvas.width = Math.round(W * dr); canvas.height = Math.round(H * dr); }
       const g = canvas.getContext('2d')!;

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Loading from '#lib/components/Loading.svelte';
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import TripCover from '#lib/components/TripCover.svelte';
@@ -31,6 +32,7 @@
 
 <div class="content">
   <div class="page-in">
+    {#if !albums}<Loading kind="cards" />{/if}
     {#if albums && !albums.length}
       <div style="text-align:center;margin:12vh auto;max-width:440px">
         <h2 class="h20">No albums yet</h2>

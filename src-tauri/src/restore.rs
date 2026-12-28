@@ -850,7 +850,10 @@ mod tests {
         let mut l = library();
         let b = backup::snapshot(&l.conn, l.lib.path()).unwrap().name;
         let c = Connection::open(l.lib.path().join("backups").join(&b)).unwrap();
-        c.execute_batch("DROP TABLE removed_files; DROP TABLE removed_assets; PRAGMA user_version = 19;").unwrap(); // before 0020
+        c.execute_batch("DROP TABLE removed_files; DROP TABLE removed_assets;
+            DROP INDEX idx_occ_asset_wa; DROP INDEX idx_assets_live; DROP INDEX idx_assets_trashed;
+            CREATE INDEX idx_occ_asset ON occurrences(asset_id); CREATE INDEX idx_assets_trashed ON assets(trashed_at);
+            PRAGMA user_version = 19;").unwrap(); // before 0020
         drop(c);
         lose_database(&mut l);
         let s = go(&mut l, Some(&b)).unwrap();

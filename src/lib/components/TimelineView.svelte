@@ -3,6 +3,7 @@
   import { SvelteSet } from 'svelte/reactivity';
   import MediaThumb from '#lib/components/MediaThumb.svelte';
   import Icon from './Icon.svelte';
+  import Loading from './Loading.svelte';
   import VirtualGrid from './VirtualGrid.svelte';
   import Viewer from './Viewer.svelte';
   import FilterPopover from './FilterPopover.svelte';
@@ -665,6 +666,8 @@
         <button class="btn" onclick={() => ui.resetFilters()}>Reset filters</button>
       {/if}
     </div>
+  {:else if !library.loaded && !library.sections.length}
+    <Loading kind="tiles" label="Loading photos" />
   {:else}
     <VirtualGrid
       zoom={zoomLevel}

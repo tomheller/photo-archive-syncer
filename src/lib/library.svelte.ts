@@ -11,6 +11,8 @@ class LibrarySource {
   total = $state(0);
   granularity = $state<Granularity>('month');
   loaded = $state(false);
+  /** A different list was asked for and has not arrived yet. */
+  loading = $state(false);
   /** Bumped whenever a page arrives or is patched, so tiles re-read their item. */
   tick = $state(0);
   filter: Filter = {};
@@ -23,8 +25,12 @@ class LibrarySource {
 
   async loadSections(g: Granularity) {
     const filter = this.filter;
-    const secs = inTauri ? await getSections(g, filter) : mockSections(g, filter);
+    this.loading = !this.loaded;
+    let secs: Section[];
+    try { secs = inTauri ? await getSections(g, filter) : mockSections(g, filter); }
+    catch (e) { if (filter === this.filter) this.loading = false; throw e; }
     if (filter !== this.filter) return; // the filter changed while this request was in flight
+    this.loading = false;
     const total = secs.reduce((n, s) => n + s.photos + s.videos, 0);
     if (total !== this.total) this.soften();
     this.sections = secs;

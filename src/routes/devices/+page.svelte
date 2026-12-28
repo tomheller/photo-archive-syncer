@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Loading from '#lib/components/Loading.svelte';
   import Icon from '#lib/components/Icon.svelte';
   import GooglePhotosCard from '#lib/components/GooglePhotosCard.svelte';
   import { devices } from '#lib/devices.svelte';
@@ -67,6 +68,7 @@
       <div class="banner warn" role="alert"><Icon name="phone" size="l" /><span>{devices.error}</span><div class="grow"></div><button class="btn sm ghost" onclick={() => (devices.error = null)}>Dismiss</button></div>
     {/if}
 
+    {#if !devices.loaded}<Loading kind="rows" label="Looking for phones" />{/if}
     {#if devices.loaded && devices.view.adb === null}
       <div class="banner warn" role="status">
         <Icon name="phone" size="l" />

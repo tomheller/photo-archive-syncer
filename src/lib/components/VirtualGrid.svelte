@@ -65,7 +65,11 @@
     return next ? Math.min(0, next.top - scrollTop - headerH) : 0;
   });
 
+  // Tiles sliding under a resting pointer would each light up and go dark again, which looks like flashing.
+  let still: ReturnType<typeof setTimeout> | undefined;
   function onscroll() {
+    if (still) clearTimeout(still); else scroller.classList.add('moving');
+    still = setTimeout(() => { still = undefined; scroller?.classList.remove('moving'); }, 150);
     if (raf) return;
     raf = requestAnimationFrame(() => {
       raf = 0;
@@ -203,6 +207,7 @@
   .vgs { position: absolute; inset: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; outline: none; }
   .vgs::-webkit-scrollbar { display: none; }
   .vgc { position: relative; }
+  .vgs:global(.moving) .vgc { pointer-events: none; }
   .vg :global(.sec) { box-sizing: border-box; padding: 0 0 10px; align-items: flex-end; background: var(--bg); }
   .vg :global(.sec.pin) { position: absolute; top: 0; z-index: 4; pointer-events: none; box-sizing: border-box; max-width: calc(100% - 20px - 52px); }
   .vg :global(.sec.pin) { will-change: transform; }

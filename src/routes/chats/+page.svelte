@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Loading from '#lib/components/Loading.svelte';
   import { onMount } from 'svelte';
   import Icon from '#lib/components/Icon.svelte';
   import TripCover from '#lib/components/TripCover.svelte';
@@ -38,6 +39,7 @@
 
 <div class="content">
   <div class="cscroll">
+    {#if !o}<Loading kind="rows" />{/if}
     {#if o && o.unsorted.items > 0}
       <a class="banner uns" href="/chats/unsorted" aria-label="Unsorted, {plural(o.unsorted.items, 'item')}">
         <div class="mini">{#each o.unsorted.covers.slice(0, 4) as c (c)}<span><TripCover id={c} size={256} /></span>{/each}</div>

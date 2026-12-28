@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Loading from '#lib/components/Loading.svelte';
   import { onMount } from 'svelte';
   import Icon from '#lib/components/Icon.svelte';
   import { cleanup } from '#lib/cleanup.svelte';
@@ -22,6 +23,7 @@
 <div class="content">
   <div class="cscroll2">
     <p class="dim lead">Things that are probably not photos you want to keep. Nothing is deleted: you choose what goes to Trash, and what to keep, which stops it being suggested again.</p>
+    {#if !cleanup.kinds.length}<Loading />{/if}
     <div class="grid">
       {#each cleanup.kinds as k (k.kind)}
         <a class="card cc" class:empty={k.count === 0} href={k.count ? `/cleanup/${k.kind}` : undefined} aria-disabled={k.count === 0}>

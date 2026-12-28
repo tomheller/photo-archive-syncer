@@ -86,11 +86,18 @@ pub fn run() {
             }
             Ok(())
         })
-        .register_uri_scheme_protocol("media", |ctx, req| {
-            let range = req.headers().get("range").and_then(|v| v.to_str().ok());
-            commands::media_response(ctx.app_handle(), req.uri().path(), range)
+        // Files are read off the window's thread: a screen of thumbnails would otherwise stop scrolling until all are read.
+        .register_asynchronous_uri_scheme_protocol("media", |ctx, req, done| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let range = req.headers().get("range").and_then(|v| v.to_str().ok());
+                done.respond(commands::media_response(&app, req.uri().path(), range));
+            });
         })
-        .register_uri_scheme_protocol("thumb", |ctx, req| commands::thumb_response(ctx.app_handle(), req.uri().path()))
+        .register_asynchronous_uri_scheme_protocol("thumb", |ctx, req, done| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn_blocking(move || done.respond(commands::thumb_response(&app, req.uri().path())));
+        })
         .invoke_handler(tauri::generate_handler![
             app_version,
             updates::update_check,

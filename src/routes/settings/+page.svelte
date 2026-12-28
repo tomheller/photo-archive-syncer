@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Loading from '#lib/components/Loading.svelte';
   import { onMount, tick } from 'svelte';
   import Icon from '#lib/components/Icon.svelte';
   import { ui } from '#lib/ui.svelte';
@@ -90,6 +91,7 @@
 
 <div class="content">
   <div class="sscroll">
+    {#if !o}<Loading kind="rows" />{/if}
     {#if o}
       <section>
         <h2 class="h15">Library</h2>

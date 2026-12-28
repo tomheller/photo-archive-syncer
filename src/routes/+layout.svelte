@@ -6,6 +6,7 @@
   import Sidebar from '#lib/components/Sidebar.svelte';
   import JobTray from '#lib/components/JobTray.svelte';
   import Toasts from '#lib/components/Toasts.svelte';
+  import BusyBar from '#lib/components/BusyBar.svelte';
   import UpdateBanner from '#lib/components/UpdateBanner.svelte';
   import { updates } from '#lib/updates.svelte';
   import { ui } from '#lib/ui.svelte';
@@ -18,9 +19,12 @@
   import { takeout } from '#lib/takeout.svelte';
   import { inTauri, isWeb, onboardingGet } from '#lib/api';
   import { onMount } from 'svelte';
-  import { goto } from '$app/navigation';
+  import { goto, preloadCode } from '$app/navigation';
   // A new, empty library starts with the setup guide, once.
   async function maybeWelcome() { if (inTauri && !isWeb && location.pathname === '/') { try { if ((await onboardingGet()).suggest && location.pathname === '/') await goto('/welcome'); } catch { /* it is in Settings too */ } } }
+  // Fetch the code of the other pages once the first one is up, so the first visit to each opens at once.
+  const PAGES = ['/search', '/map', '/favorites', '/albums', '/trips', '/chats', '/people', '/duplicates', '/cleanup', '/trash', '/settings', '/devices'] as const;
+  onMount(() => { const t = setTimeout(async () => { for (const p of PAGES) await preloadCode(p).catch(() => {}); }, 1500); return () => clearTimeout(t); });
   onMount(() => { updates.start(); void maybeWelcome(); void features.load(); void jobs.init(); void dups.load(); void dateReview.load(); void devices.init(); void cleanup.load(); void takeout.init(); });
   // a finished import or scan can change what is waiting for review
   $effect(() => { if (jobs.revision) { void cleanup.load(); void dups.load(); void dateReview.load(); } });
@@ -32,7 +36,7 @@
 
 <div class="app" data-theme={ui.theme}>
   <Sidebar />
-  <div class="main"><UpdateBanner />{@render children()}</div>
+  <div class="main"><BusyBar /><UpdateBanner />{@render children()}</div>
   <JobTray />
   <Toasts />
 </div>
