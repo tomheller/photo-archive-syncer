@@ -241,7 +241,7 @@ mod tests {
         let (pixel, galaxy) = (source(&conn, "Pixel"), source(&conn, "Galaxy"));
         let (a, b, c, d) = (asset(&conn, 1, 1), asset(&conn, 2, 2), asset(&conn, 3, 3), asset(&conn, 4, 4));
         occ(&conn, a, pixel, &format!("{WA}/WhatsApp Images/IMG-20240101-WA0001.jpg"), 1001);
-        occ(&conn, a, galaxy, &format!("/sdcard/WhatsApp/Media/WhatsApp Images/IMG-20240101-WA0001.jpg"), 1001); // legacy path, same photo
+        occ(&conn, a, galaxy, "/sdcard/WhatsApp/Media/WhatsApp Images/IMG-20240101-WA0001.jpg", 1001); // legacy path, same photo
         occ(&conn, b, pixel, &format!("{WA}/WhatsApp Images/Sent/IMG-20240102-WA0002.jpg"), 1002);
         occ(&conn, c, pixel, &format!("{WA}/WhatsApp Images/IMG-20240103-WA0003.jpg"), 1003); // not in the backup yet
         occ(&conn, d, pixel, "/sdcard/DCIM/Camera/IMG_1.jpg", 1004); // not WhatsApp: never touched

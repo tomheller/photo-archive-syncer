@@ -539,7 +539,7 @@ pub fn overview(conn: &Connection, tier: Option<&str>, sort: &str) -> Result<Ove
         }
     }
     let reclaimable_bytes = all.iter().map(|g| g.reclaimable_bytes).sum();
-    let mut groups: Vec<GroupInfo> = all.into_iter().filter(|g| tier.map_or(true, |t| g.tier == t)).collect();
+    let mut groups: Vec<GroupInfo> = all.into_iter().filter(|g| tier.is_none_or(|t| g.tier == t)).collect();
     if sort == "date" {
         groups.sort_by(|a, b| b.newest_taken.cmp(&a.newest_taken).then(a.id.cmp(&b.id)));
     } else {

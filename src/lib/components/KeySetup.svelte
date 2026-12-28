@@ -105,7 +105,7 @@
           </div>
           <span id="{uid}-hint" class="t12" class:faint={!k.ok} style={k.ok ? 'color:var(--success)' : ''} aria-live="polite">{k.hint}</span>
           <label class="fx ai g8 t12"><input type="checkbox" bind:checked={keep} />Save it in this computer’s keychain</label>
-          <span class="faint t12 ind">{keep ? 'Encrypted by the system (GNOME Keyring, KWallet, macOS Keychain or Windows Credential Manager) and unlocked with your login.' : 'You will be asked again after the app closes, or after 12 hours.'}</span>
+          <span class="faint t12 ind">{keep ? 'Encrypted by the system (GNOME Keyring, KWallet or the macOS Keychain) and unlocked with your login.' : 'You will be asked again after the app closes, or after 12 hours.'}</span>
           <div class="fx ai g8"><button class="btn sm" type="button" disabled={!k.ok || !!busy} onclick={test}>Test</button><button class="btn sm pri" type="submit" disabled={!k.ok || !!busy}>{keep ? 'Save key' : 'Use key'}</button>{#if changing}<button type="button" class="btn sm ghost" onclick={() => { changing = false; typed = ''; check = null; err = ''; }}>Cancel</button>{/if}</div>
         </form>
       {:else}

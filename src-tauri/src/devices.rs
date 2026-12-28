@@ -143,7 +143,7 @@ pub fn parse_mtp_uris(out: &str) -> Vec<Found> {
     let mut uris: Vec<String> = vec![];
     for tok in out.split_whitespace() {
         if let Some(i) = tok.find("mtp://") {
-            let host = tok[i + 6..].trim_end_matches(|c| c == '/' || c == '\'').trim_end_matches('\'');
+            let host = tok[i + 6..].trim_end_matches(['/', '\'']).trim_end_matches('\'');
             let host = host.split('/').next().unwrap_or("");
             if !host.is_empty() && !uris.iter().any(|u| u == host) {
                 uris.push(host.to_string());
@@ -621,7 +621,7 @@ pub fn sync(
     }
     let skipped_older = before - files.len();
     // Newest first, so an interrupted first sync has already brought in the recent photos.
-    files.sort_by(|a, b| b.mtime.cmp(&a.mtime));
+    files.sort_by_key(|f| std::cmp::Reverse(f.mtime));
     let import = ingest::import_remote(conn, library, source_id, files, &|remote, dest| dev.pull(remote, dest), cancel, progress)?;
     set_retry(conn, source_id, &import)?;
     // The chat database goes last so it is at least as new as the media; a problem here never fails the sync.
@@ -786,7 +786,7 @@ mod tests {
         jpeg(&dev.path().join("storage/ABCD-1234/DCIM/Camera/IMG_20240202_120000.jpg"), 4);
         let p = FolderPhone { base: dev.path().into() };
         let mut conn = db::open_in_memory().unwrap();
-        let id = phone(&mut conn, "Galaxy", "S1", "samsung");
+        let id = phone(&conn, "Galaxy", "S1", "samsung");
 
         let s = run(&mut conn, lib.path(), id, &p);
         assert_eq!((s.import.new_assets, s.import.failed), (3, 0));

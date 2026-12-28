@@ -28,6 +28,7 @@ mod restore;
 mod secrets;
 mod takeout;
 mod thumbs;
+mod updates;
 mod whatsapp;
 
 use tauri::Manager;
@@ -41,9 +42,21 @@ fn app_version() -> String {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::Pending::default())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
-            app.manage(commands::AppState::new(dir)?);
+            let state = match commands::AppState::new(dir) {
+                Ok(s) => s,
+                Err(e) => {
+                    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+                    // Not blocking_show: it waits for the main thread, which is this one.
+                    app.webview_windows().values().for_each(|w| { let _ = w.hide(); });
+                    app.dialog().message(format!("{e:#}")).title("Photo Archive Syncer cannot start").kind(MessageDialogKind::Error).show(|_| std::process::exit(1));
+                    return Ok(());
+                }
+            };
+            app.manage(state);
             app.manage(web::WebServer::default());
             web::autostart(app.handle());
             commands::watch_devices(app.handle().clone());
@@ -80,6 +93,11 @@ pub fn run() {
         .register_uri_scheme_protocol("thumb", |ctx, req| commands::thumb_response(ctx.app_handle(), req.uri().path()))
         .invoke_handler(tauri::generate_handler![
             app_version,
+            updates::update_check,
+            updates::update_install,
+            updates::update_restart,
+            updates::update_auto_get,
+            updates::update_auto_set,
             commands::library_info,
             commands::set_library,
             commands::get_sections,
@@ -209,7 +227,7 @@ pub fn run() {
             // Closing the window while an import runs: let it stop cleanly (the job is recorded as cancelled, staging is cleared)
             // instead of being cut off. Already imported files stay; the next import carries on from there.
             if let tauri::RunEvent::ExitRequested { code: None, api, .. } = &event {
-                let state = app.state::<commands::AppState>();
+                let Some(state) = app.try_state::<commands::AppState>() else { return }; // it could not start
                 if state.running.lock().unwrap().is_some() {
                     api.prevent_exit();
                     let handle = app.clone();

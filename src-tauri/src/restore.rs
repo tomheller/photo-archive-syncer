@@ -3,6 +3,7 @@
 //!   that the snapshot does not know yet are added again;
 //! - from the files alone, when there is no usable snapshot: everything in `originals/` is read again and the plain-text export in
 //!   `sidecar/` puts favorites, albums, trips, chats, dates and names back.
+//!
 //! Originals are only ever read here, never written, moved or deleted.
 
 use crate::meta::{self, Kind, Meta};
@@ -212,7 +213,7 @@ fn flag(v: &Value, key: &str) -> bool {
     v[key].as_bool().unwrap_or(false)
 }
 fn unhex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 || !s.is_ascii() { return None; }
+    if !s.len().is_multiple_of(2) || !s.is_ascii() { return None; }
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
 }
 fn id_of(conn: &Connection, hash: &str) -> Result<Option<i64>> {

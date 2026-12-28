@@ -332,6 +332,12 @@ export type CalendarOrientation = 'landscape' | 'portrait' | 'any';
 export type CalendarExport = { folder: string; files: number; missingSlots: number[]; notJpeg: string[]; lowRes: string[] };
 /** Slot 0 is the cover (best of the whole year), 1-12 the months. */
 export const calendarCandidates = (sourceYear: number, targetYear: number, perSlot: number, orientation: CalendarOrientation) => invoke<CalendarPlan>('calendar_candidates', { sourceYear, targetYear, perSlot, orientation });
+export type UpdateInfo = { version: string; current: string; notes: string | null };
+export const updateCheck = () => invoke<UpdateInfo | null>('update_check');
+export const updateInstall = () => invoke<void>('update_install');
+export const updateRestart = () => invoke<void>('update_restart');
+export const updateAutoGet = () => invoke<boolean>('update_auto_get');
+export const updateAutoSet = (on: boolean) => invoke<void>('update_auto_set', { on });
 export type Features = { calendar: boolean };
 export const featuresGet = () => invoke<Features>('features_get');
 export const featuresSet = (key: keyof Features, on: boolean) => invoke<Features>('features_set', { key, on });

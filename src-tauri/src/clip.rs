@@ -46,7 +46,7 @@ impl Clip {
         let r = img.resize_exact(nw, nh, FilterType::CatmullRom).to_rgb8();
         let (x0, y0) = ((nw - 224) / 2, (nh - 224) / 2);
         const MEAN: [f32; 3] = [0.481_454_66, 0.457_827_5, 0.408_210_73];
-        const STD: [f32; 3] = [0.268_629_54, 0.261_302_58, 0.275_777_1];
+        const STD: [f32; 3] = [0.268_629_54, 0.261_302_6, 0.275_777_1];
         let mut t = tract_ndarray::Array4::<f32>::zeros((1, 3, 224, 224));
         for y in 0..224 {
             for x in 0..224 {
@@ -87,7 +87,7 @@ pub fn normalise(mut v: Vec<f32>) -> Vec<f32> {
 pub fn dot(a: &[f32], b: &[f32]) -> f32 { a.iter().zip(b).map(|(x, y)| x * y).sum() }
 
 pub fn to_blob(v: &[f32]) -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() }
-pub fn from_blob(b: &[u8]) -> Vec<f32> { b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect() }
+pub fn from_blob(b: &[u8]) -> Vec<f32> { b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect() }
 
 // ---- tokenizer: CLIP's byte-level BPE, read from the model's tokenizer.json ----
 
@@ -125,7 +125,7 @@ impl Tokenizer {
         let (mut out, mut cur, mut kind) = (vec![], String::new(), 0u8);
         for c in t.chars() {
             let k = if c.is_alphabetic() { 1 } else if c.is_numeric() { 2 } else if c.is_whitespace() { 0 } else { 3 };
-            if k == 0 || k == 2 || k != kind { if !cur.is_empty() { out.push(std::mem::take(&mut cur)); } }
+            if (k == 0 || k == 2 || k != kind) && !cur.is_empty() { out.push(std::mem::take(&mut cur)); }
             if k != 0 { cur.push(c); }
             kind = k;
         }

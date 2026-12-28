@@ -86,7 +86,7 @@ pub fn scan(conn: &mut Connection, library: &Path, data_dir: &Path, cancel: &Ato
         let out: Vec<(i64, Result<Vec<f32>>)> = pool.install(|| {
             chunk.par_iter().map(|(id, hash)| {
                 let path = crate::thumbs::thumb_path(library, 1024, &crate::ingest::hex(hash));
-                let r = image::open(&path).with_context(|| path.display().to_string()).map_err(anyhow::Error::from).and_then(|img| clip.embed_image(&img));
+                let r = image::open(&path).with_context(|| path.display().to_string()).and_then(|img| clip.embed_image(&img));
                 (*id, r)
             }).collect()
         });

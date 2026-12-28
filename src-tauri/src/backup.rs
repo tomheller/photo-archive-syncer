@@ -240,7 +240,7 @@ mod tests {
         snapshot(&conn, lib.path()).unwrap();
         let names = list(lib.path());
         assert_eq!(names.len(), KEEP);
-        assert!(names[0].name > "library-2021".to_string(), "the new ones survive");
+        assert!(names[0].name .as_str() > "library-2021", "the new ones survive");
         assert!(fs::read_dir(lib.path().join("backups")).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".partial")));
     }
 

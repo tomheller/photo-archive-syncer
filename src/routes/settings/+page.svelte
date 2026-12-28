@@ -5,6 +5,7 @@
   import { jobs } from '#lib/jobs.svelte';
   import { toasts } from '#lib/toasts.svelte';
   import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
+  import { updates, RELEASES } from '#lib/updates.svelte';
   import { features } from '#lib/features.svelte';
   import { people } from '#lib/people.svelte';
   import type { FaceStats } from '#lib/api';
@@ -247,6 +248,16 @@
           </div>
         </div>
       </section>
+
+      {#if updates.possible}
+        <section>
+          <h2 class="h15">Updates</h2>
+          <div class="card">
+            <div class="row"><span>Version {o.build.version}<br /><span class="dim t12" aria-live="polite">{updates.state === 'checking' ? 'Checking…' : updates.state === 'available' ? `Version ${updates.info?.version} is available.` : updates.state === 'ready' ? 'Restart to use the new version.' : updates.said || 'Releases are listed at ' + RELEASES}</span></span><button class="btn sm" disabled={updates.state === 'checking' || updates.state === 'installing' || updates.state === 'ready'} onclick={() => updates.check()}>Check for updates</button></div>
+            <div class="row"><span>Check automatically<br /><span class="dim t12">At start and once a day. Nothing downloads until you choose Install.</span></span><button class="sw" class:on={updates.auto} role="switch" aria-checked={updates.auto} aria-label="Check for updates automatically" onclick={() => updates.setAuto(!updates.auto)}></button></div>
+          </div>
+        </section>
+      {/if}
 
       <section class="build" aria-label="About this build">
         <p class="faint t12"><Icon name="grid" /> Photo Archive Syncer {o.build.version}</p>

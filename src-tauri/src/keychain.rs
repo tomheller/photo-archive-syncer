@@ -1,4 +1,4 @@
-//! The system keychain (GNOME Keyring or KWallet through Secret Service, macOS Keychain, Windows Credential Manager): the place for
+//! The system keychain (GNOME Keyring or KWallet through Secret Service, or the macOS Keychain): the place for
 //! a WhatsApp backup key when no password manager is used. Encrypted by the system and unlocked with the login.
 //! Calls can wait for an unlock prompt, so never make them on the main thread or while holding a lock.
 use crate::secrets::{KeyError, KeyProblem};

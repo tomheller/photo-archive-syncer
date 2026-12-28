@@ -403,7 +403,7 @@ mod tests {
         let mut conn = crate::db::open(&lib.path().join("library.db")).unwrap();
         let cancel = AtomicBool::new(false);
         let t = Instant::now();
-        let mut lap = |what: &str, t: &mut Instant| { println!("[{:>7.1}s] {what}", t.elapsed().as_secs_f64()); *t = Instant::now(); };
+        let lap = |what: &str, t: &mut Instant| { println!("[{:>7.1}s] {what}", t.elapsed().as_secs_f64()); *t = Instant::now(); };
         let mut t = t;
 
         for f in ["src/WhatsApp Images Alex", "src/WhatsApp Video Alex"] {

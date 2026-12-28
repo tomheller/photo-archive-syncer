@@ -39,6 +39,30 @@ pub fn is_damaged(e: &anyhow::Error) -> bool {
     e.chain().filter_map(|c| c.downcast_ref::<rusqlite::Error>()).any(|r| matches!(r.sqlite_error_code(), Some(DatabaseCorrupt | NotADatabase)))
 }
 
+/// An update was undone, or an older copy of the app was started: its data must not be touched by this version.
+#[derive(Debug, thiserror::Error)]
+#[error("Your library was last opened with a newer version of Photo Archive Syncer. Nothing was changed. Install the newest version to open it.")]
+pub struct TooNew;
+
+/// Before a new version changes the database: keep a copy next to it as it was. Returns the copy's name when one was made.
+pub fn copy_before_upgrade(path: &Path) -> Result<Option<String>> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    let v: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if v == 0 || v >= latest_version() {
+        return Ok(None);
+    }
+    let name = format!("library-before-upgrade-{v}.db");
+    let (dest, tmp) = (path.with_file_name(&name), path.with_file_name(format!("{name}.partial")));
+    let _ = std::fs::remove_file(&tmp);
+    conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy()])?;
+    std::fs::rename(&tmp, &dest)?;
+    Ok(Some(name))
+}
+
 fn aside(path: &Path, act: impl Fn(&Path, &Path) -> std::io::Result<()>) -> Result<String> {
     let name = format!("library-damaged-{}.db", chrono::Local::now().format("%Y%m%d-%H%M%S"));
     let dest = path.with_file_name(&name);
@@ -72,6 +96,9 @@ fn configure(conn: &Connection) -> Result<()> {
 
 fn migrate(conn: &Connection) -> Result<()> {
     let current = conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? as usize;
+    if current > MIGRATIONS.len() {
+        return Err(TooNew.into());
+    }
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(current) {
         let tx = conn.unchecked_transaction()?;
         tx.execute_batch(sql)?;
@@ -107,6 +134,24 @@ pub fn forget_securely(conn: &Connection, key: &str) -> rusqlite::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_upgrade_keeps_a_copy_and_an_older_app_keeps_out() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("library.db");
+        assert_eq!(copy_before_upgrade(&path).unwrap(), None, "a new library");
+        let c = open(&path).unwrap();
+        set_setting(&c, "mark", "1").unwrap();
+        assert_eq!(copy_before_upgrade(&path).unwrap(), None, "nothing to upgrade");
+        c.pragma_update(None, "user_version", latest_version() - 1).unwrap();
+        let name = copy_before_upgrade(&path).unwrap().unwrap();
+        let copy = Connection::open(dir.path().join(name)).unwrap();
+        assert_eq!(get_setting(&copy, "mark").unwrap().as_deref(), Some("1"));
+        c.pragma_update(None, "user_version", latest_version() + 1).unwrap();
+        drop(c);
+        let e = open(&path).unwrap_err();
+        assert!(e.is::<TooNew>() && !is_damaged(&e), "must not be put aside as damaged");
+    }
 
     #[test]
     fn migrates_and_is_idempotent() {

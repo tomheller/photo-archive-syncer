@@ -101,7 +101,7 @@ pub fn parse_filename_date(name: &str) -> Option<NaiveDateTime> {
                             return Some(date.and_time(t));
                         }
                     }
-                    return Some(date.and_hms_opt(12, 0, 0)?);
+                    return date.and_hms_opt(12, 0, 0);
                 }
             }
         }

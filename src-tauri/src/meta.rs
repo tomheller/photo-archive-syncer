@@ -155,6 +155,19 @@ pub fn parse_iso6709(s: &str) -> Option<(f64, f64)> {
     Some((lat, lon))
 }
 
+/// Lens, exposure, aperture, ISO and focal length as label/value pairs, read from the file when asked (not stored).
+pub fn shooting_details(path: &Path) -> Vec<(String, String)> {
+    use exif::{In, Tag};
+    let Ok(file) = File::open(path) else { return vec![] };
+    let Ok(exif) = exif::Reader::new().read_from_container(&mut BufReader::new(file)) else { return vec![] };
+    let show = |tag: Tag| exif.get_field(tag, In::PRIMARY).map(|f| f.display_value().with_unit(&exif).to_string()).map(|s| s.trim().trim_matches('"').to_string()).filter(|s| !s.is_empty());
+    let mut out = vec![];
+    for (label, tag) in [("Lens", Tag::LensModel), ("Exposure", Tag::ExposureTime), ("Aperture", Tag::FNumber), ("ISO", Tag::PhotographicSensitivity), ("Focal length", Tag::FocalLength)] {
+        if let Some(v) = show(tag) { out.push((label.to_string(), v)); }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,17 +186,4 @@ mod tests {
         assert_eq!(parse_iso6709("-33.8688+151.2093+012.000/"), Some((-33.8688, 151.2093)));
         assert_eq!(parse_iso6709("garbage"), None);
     }
-}
-
-/// Lens, exposure, aperture, ISO and focal length as label/value pairs, read from the file when asked (not stored).
-pub fn shooting_details(path: &Path) -> Vec<(String, String)> {
-    use exif::{In, Tag};
-    let Ok(file) = File::open(path) else { return vec![] };
-    let Ok(exif) = exif::Reader::new().read_from_container(&mut BufReader::new(file)) else { return vec![] };
-    let show = |tag: Tag| exif.get_field(tag, In::PRIMARY).map(|f| f.display_value().with_unit(&exif).to_string()).map(|s| s.trim().trim_matches('"').to_string()).filter(|s| !s.is_empty());
-    let mut out = vec![];
-    for (label, tag) in [("Lens", Tag::LensModel), ("Exposure", Tag::ExposureTime), ("Aperture", Tag::FNumber), ("ISO", Tag::PhotographicSensitivity), ("Focal length", Tag::FocalLength)] {
-        if let Some(v) = show(tag) { out.push((label.to_string(), v)); }
-    }
-    out
 }

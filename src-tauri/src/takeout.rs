@@ -163,9 +163,9 @@ impl Archive for ZipSource {
     }
     fn read(&self, path: &str) -> Result<Vec<u8>> {
         let i = *self.index.get(path).context("not in this zip")?;
-        let mut f = self.zip.lock().unwrap().by_index(i)?.take(8 << 20).bytes().collect::<std::io::Result<Vec<u8>>>()?;
-        f.shrink_to_fit();
-        Ok(f)
+        let mut out = vec![];
+        self.zip.lock().unwrap().by_index(i)?.take(8 << 20).read_to_end(&mut out)?;
+        Ok(out)
     }
     fn extract(&self, path: &str, dest: &Path) -> Result<()> {
         let i = *self.index.get(path).context("not in this zip")?;
@@ -399,7 +399,7 @@ mod tests {
         ];
         for (media, jsons, want) in cases {
             let js: HashSet<String> = jsons.iter().map(|j| p(j)).collect();
-            assert_eq!(match_sidecar(&p(media), &js), want.map(|w| p(w)), "{media} vs {jsons:?}");
+            assert_eq!(match_sidecar(&p(media), &js), want.map(p), "{media} vs {jsons:?}");
         }
         // sidecars only count in the same folder
         assert_eq!(match_sidecar("a/IMG.jpg", &set(&["b/IMG.jpg.json"])), None);
@@ -484,7 +484,7 @@ mod tests {
     fn a_second_export_adds_only_new_items_whatever_the_zip_is_called() {
         let (dir, lib) = (TempDir::new().unwrap(), TempDir::new().unwrap());
         let (a, b) = (dir.path().join("takeout-20260101-001.zip"), dir.path().join("takeout-20260301-001.zip"));
-        let first = vec![
+        let first = [
             (format!("{G}/Photos from 2024/one.jpg"), jpeg_bytes(10)),
             (format!("{G}/Photos from 2024/one.jpg.json"), sidecar_json("one.jpg", T, None, false)),
         ];

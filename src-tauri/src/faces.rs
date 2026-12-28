@@ -187,10 +187,10 @@ fn bilinear(img: &RgbImage, x: f32, y: f32, w: u32, h: u32) -> image::Rgb<u8> {
     let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
     let (fx, fy) = (x - x0 as f32, y - y0 as f32);
     let mut px = [0u8; 3];
-    for c in 0..3 {
+    for (c, out) in px.iter_mut().enumerate() {
         let top = img.get_pixel(x0, y0)[c] as f32 * (1.0 - fx) + img.get_pixel(x1, y0)[c] as f32 * fx;
         let bot = img.get_pixel(x0, y1)[c] as f32 * (1.0 - fx) + img.get_pixel(x1, y1)[c] as f32 * fx;
-        px[c] = (top * (1.0 - fy) + bot * fy).round() as u8;
+        *out = (top * (1.0 - fy) + bot * fy).round() as u8;
     }
     image::Rgb(px)
 }
@@ -213,7 +213,7 @@ fn to_blob(v: &[f32]) -> Vec<u8> {
 }
 
 fn from_blob(b: &[u8]) -> Vec<f32> {
-    b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+    b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
 }
 
 fn dot(a: &[f32], b: &[f32]) -> f32 {

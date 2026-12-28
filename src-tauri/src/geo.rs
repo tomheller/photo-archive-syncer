@@ -885,7 +885,7 @@ mod tests {
         let o = list_trips(&conn).unwrap();
         // living in Berlin: Zurich and Lisbon are now the trips, ordinary Zurich days (one per day) cluster into one long trip
         assert!(o.trips.iter().any(|t| t.name.contains("Portugal")));
-        assert!(get_settings(&conn).homes_auto == false);
+        assert!(!get_settings(&conn).homes_auto);
         assert!(set_settings(&mut conn, &TripSettings { min_km: 0.0, ..s }).is_err());
     }
 }

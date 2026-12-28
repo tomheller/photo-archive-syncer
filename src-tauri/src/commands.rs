@@ -27,6 +27,10 @@ impl AppState {
     pub fn new(app_data: PathBuf) -> anyhow::Result<Self> {
         std::fs::create_dir_all(&app_data)?;
         let db_path = app_data.join("library.db");
+        match db::copy_before_upgrade(&db_path) {
+            Err(e) if !db::is_damaged(&e) => return Err(e.context("Could not keep a copy of the library before updating it")),
+            _ => {} // a damaged one is handled below
+        }
         let start = || -> anyhow::Result<Connection> {
             let c = db::open(&db_path)?;
             c.execute("UPDATE jobs SET state = 'interrupted', finished_at = strftime('%s','now') WHERE state IN ('queued','running')", [])?;
