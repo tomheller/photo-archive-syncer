@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.0-beta.2 (2026-12-28)
+
+### Changes
+
+- **Setup guide:** a step to download the model for tags and content search
+
 ## v0.2.0-beta.1 (2026-12-28)
 
 A first test of the packaged app for Linux and macOS. See v0.2.0 below for what the app does.
