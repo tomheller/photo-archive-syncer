@@ -8,8 +8,8 @@
   /* motion */
   --ease-hover: 120ms ease-out; --ease-panel: 200ms ease-out; --ease-viewer: 240ms cubic-bezier(.2,.7,.2,1);
   /* type */
-  --ui: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --serif: "Newsreader", "Source Serif 4", Georgia, serif;
+  --ui: "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --serif: "Newsreader Variable", "Newsreader", "Source Serif 4", Georgia, serif;
   --fs-meta: 11px; --fs-body: 13px; --fs-emph: 15px; --fs-section: 20px; --fs-title: 32px;
   /* fixed */
   --wa: #25D366;          /* chat-source dot only, never an accent */

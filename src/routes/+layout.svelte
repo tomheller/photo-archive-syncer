@@ -1,4 +1,7 @@
 <script lang="ts">
+  // Shipped with the app, so nothing is fetched from a font service.
+  import '@fontsource-variable/inter/wght.css';
+  import '@fontsource-variable/newsreader/opsz.css';
   import '#lib/tokens.css';
   import '#lib/pas.css';
   import '#lib/pas-additions.css';
